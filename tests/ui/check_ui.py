@@ -1915,6 +1915,53 @@ def check_machines(page, watch, api, ctx):
     step(page, watch, "Machines: the hub's front page is a card for each machine (H5)", front_page,
          allowed={("GET", "/n/ui-off/"), ("GET", "/api/v1/screen")})
 
+    def failed_and_next():
+        # H7. What a machine says of its last failed run and its next
+        # schedule comes from its own /system (ctest checks the core makes
+        # it); here UI self is made to say both, so the page is checked
+        # without a failed run or a schedule being made on a real machine.
+        said = {}
+
+        def answer_with_both(route):
+            reply = route.fetch()
+            system = reply.json()
+            system["lastFailed"] = {"requestId": "{ui-h7-failed}", "taskName": "ui nightly move",
+                                    "info": "", "finishedAt": "2027-01-01T03:04:05+07:00"}
+            system["nextRun"] = {"id": "{ui-h7-next}", "name": "ui every night",
+                                 "taskName": "", "at": "2027-01-02T01:00:00+07:00"}
+            system["transferring"] = 2
+            system["speed"] = 3 * 1024 * 1024
+            said["asked"] = True
+            route.fulfill(response=reply, json=system)
+
+        page.route("**/n/ui-self/api/v1/system", answer_with_both)
+        try:
+            page.goto(ctx["base"] + "/#/machines")
+            page.wait_for_selector('[data-machine-failed="ui-self"] a.error', timeout=10000)
+            page.wait_for_selector('[data-machine-next="ui-self"]', timeout=5000)
+            link = page.locator('[data-machine-failed="ui-self"] a').get_attribute("href")
+            assert link.endswith("/n/ui-self/#/history/%7Bui-h7-failed%7D"), "the failed run opens %r" % link
+            failed = page.locator('[data-machine-failed="ui-self"]').inner_text()
+            assert "ui nightly move" in failed, "the card says %r" % failed
+            nxt = page.locator('[data-machine-next="ui-self"]').inner_text()
+            assert "ui every night" in nxt, "the card says %r" % nxt
+            # A machine that is off says neither.
+            assert page.locator('[data-machine-failed="ui-off"],[data-machine-next="ui-off"]').count() == 0
+            page.wait_for_function(
+                "() => /online/.test(document.querySelector('#machines-total').textContent)", timeout=10000)
+            total = page.locator("#machines-total").inner_text()
+        finally:
+            page.unroute("**/n/ui-self/api/v1/system")
+        assert said, "UI self's /system was never asked"
+        assert "offline" in total and "with a failed run" in total, "the totals say %r" % total
+        # UI self is made to say 2 moving; the hub itself may really be moving
+        # something too, so at least 2.
+        moving = re.search(r"(\d+) moving · (.+?)/s all together", total)
+        assert moving and int(moving.group(1)) >= 2, "the totals say %r" % total
+        return "UI self: %s · %s · above: %s" % (failed.strip(), nxt.strip(), total.strip())
+    step(page, watch, "Machines: a card says its last failed run and its next schedule; totals above (H7)",
+         failed_and_next, allowed={("GET", "/n/ui-off/"), ("GET", "/api/v1/screen")})
+
     def picker():
         options = page.locator("#machine option").all_inner_texts()
         assert shown(page, "#machine"), "no machine picker in the header"

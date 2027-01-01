@@ -2242,6 +2242,31 @@ marker: `ProcessFor` ใน `rclone_config.cpp`
 | 1 | test: กล่องรีโหมดใหม่ · Save · Cancel ทันที · กล่องหาย | หน้าต่างยังอยู่ (ก่อนแก้: crash) | ✅ **PASS** | AI / 2026-10-20 · `test_window` · ไม่มีตัวแก้ → exit 139 · มี → ผ่าน |
 | 2 | หน้าต่าง · New remote… · กรอก · Save แล้วกด Cancel เร็วๆ | หน้าต่างไม่ปิดตัวเอง | ⬜ | |
 
+### V-102 · หน้าต่าง: Preferences → Machines บอกสภาพแต่ละเครื่องและยอดรวม (H8)
+
+marker: `machinesTotal` · `machinesEvery` · `machineState` / `machineFailed` / `machineNext` ใน `preferences_dialog.cpp`
+
+ตารางเครื่องมี Now · Last failed · Next run และใต้ตารางบอกเครื่องนี้กับยอดรวมทุกเครื่อง ถามเมื่อเปิดแท็บ และทุก 10 วิ ตอนแท็บยังเห็นอยู่
+
+| # | ทำอะไร | ต้องได้อะไร | ผล | ผู้ทดสอบ / วันที่ |
+|---|---|---|---|---|
+| 1 | test_window `theMachinesTabSaysHowEachOneIs` | 5 คอลัมน์ · เครื่องที่ปิดขึ้น offline ในแถว · ใต้ตารางมี "This machine: online" กับ "failed: <งานที่ล้ม>" · "1 offline" · "with a failed run" | ✅ **PASS** | AI / 2027-01-01 · core ไม่บอก lastFailed → FAIL |
+| 2 | **ด้วยมือ** · หน้าต่างบนเครื่องนี้ → Preferences → Machines (มี `dock2` หรือ saltbox) | แต่ละแถวขึ้นสภาพเองโดยไม่ต้องกด Test ภายในไม่กี่วิ · ปิดเครื่องหนึ่ง → แถวนั้นเป็น offline ภายใน ~10 วิ | ⬜ | |
+
+### V-101 · ภาพรวมบอกงานที่ล้มล่าสุด ตารางเวลาถัดไป และความเร็วรวมทุกเครื่อง (H7)
+
+marker: `ApiServer::systemSummary` (`lastFailed`, `nextRun`) · `machineTotalsText` · `data-machine-failed` · `data-machine-next` · `#machines-total` ใน `app.js`
+
+`/api/v1/system` ของทุกเครื่องบอกงานล่าสุดที่ล้ม และตารางเวลาที่จะถึงก่อน (`null` ถ้าไม่มี) การ์ดของแต่ละเครื่องแสดงทั้งสองอย่าง
+กดบรรทัด failed แล้วไปที่ประวัติของรันนั้นบนเครื่องนั้น เหนือการ์ดมียอดรวม: online กี่เครื่อง · กำลังส่ง · ความเร็วรวม · offline · มีงานล้ม
+
+| # | ทำอะไร | ต้องได้อะไร | ผล | ผู้ทดสอบ / วันที่ |
+|---|---|---|---|---|
+| 1 | ctest `test_api_server` `theSystemSaysTheLastFailureAndTheNextRun` | ล้มใหม่สุด (ไม่ใช่ตัวที่ผ่านทีหลัง) · ตารางเวลาที่เปิดและเร็วสุด (ไม่ใช่ตัวที่ปิด) · ปิดทุกตัว → `nextRun: null` | ✅ **PASS** | AI / 2027-01-01 · core ไม่บอก → FAIL |
+| 2 | `check_ui --only machines` | การ์ด UI self มีบรรทัด failed (ลิงก์ไป `/n/ui-self/#/history/<id>`) และ next · UI off ไม่มีทั้งสอง · ยอดรวมบอก offline และกำลังส่ง ≥ 2 | ✅ **PASS** | AI / 2027-01-01 · 19991 (build ใหม่) `--from-source` 9/9 · `--app-js` ตัวที่คอมมิตแล้ว → ข้อนี้ FAIL |
+| 3 | `verify_live --only hub` | `/system` ผ่าน `/n/` มี `lastFailed` และ `nextRun` (ค่าหรือ null) — อ่านอย่างเดียว | ✅ **PASS** | AI / 2027-01-01 · 19991 7/7 · มีงานล้มจริงบน 19991 (09:58) ไม่มีตารางเวลาที่เปิดอยู่ |
+| 4 | **ด้วยมือ** · เปิด `http://localhost:19991/` บนเครื่องที่เคยมีงานล้ม | การ์ดมีบรรทัดแดง failed กดแล้วเปิดประวัติของรันนั้น · มี next ถ้ามีตารางเวลาเปิดอยู่ · ยอดรวมเหนือการ์ดตรงกับที่เห็น | ⬜ | |
+
 ### V-100 · script และโปรแกรมเล่นไม่ได้รหัสลับของโปรแกรมไป
 
 marker: `UserProgramEnvironment` · `IsSecretEnvironmentName` ใน `utils.cpp` · ใช้ใน `script_runner.cpp` · `running_job.cpp` (`startMountScript`) · `main_window.cpp` (`addStream`)

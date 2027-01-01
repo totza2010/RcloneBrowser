@@ -509,6 +509,21 @@ def check_hub(api, ctx):
         "the window's picture, through the hub, only for an administrator (V-99)",
         "no token %s · through /n/ %s%s" % (st_shot_no, st_shot,
                                             " (%d bytes)" % len(shot) if st_shot == 200 and shot else " (no window)"))
+    # V-101: what the overview shows of a machine without opening it -- its
+    # newest failed run and its soonest schedule -- comes from its /system,
+    # each null when there is none. Read only: nothing is run or scheduled.
+    st_sys, system = hub_get(api, "/n/verify-live/api/v1/system", api.token)
+    shape = (st_sys == 200 and isinstance(system, dict) and "lastFailed" in system and "nextRun" in system)
+    if shape:
+        f, n = system["lastFailed"], system["nextRun"]
+        shape = ((f is None or ("requestId" in f and "finishedAt" in f)) and
+                 (n is None or ("name" in n and "at" in n)))
+    say("pass" if shape else "fail",
+        "a machine says its last failed run and its next schedule, through the hub (V-101)",
+        "status %s · lastFailed %s · nextRun %s" % (
+            st_sys,
+            "none" if not shape or system["lastFailed"] is None else system["lastFailed"].get("finishedAt"),
+            "none" if not shape or system["nextRun"] is None else system["nextRun"].get("at")))
     say("pass" if ok else "fail", "a machine's desktop opens only with a pass from an administrator (V-98)",
         "set %s · no pass %s · pass %s (%s) · with it %s" % (
             st_set, st_bare, st_pass, "HttpOnly" if "HttpOnly" in cookie else "no HttpOnly", st_with))

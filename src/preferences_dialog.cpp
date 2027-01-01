@@ -26,6 +26,12 @@
 #include <QDesktopServices>
 #include <QFileDialog>
 #include <QSystemTrayIcon>
+#include <QDateTime>
+#include <QLocale>
+#include <QTimer>
+#include <QColor>
+#include <memory>
+#include "job_stats.h"
 #include <QUrl>
 
 PreferencesDialog::PreferencesDialog(QWidget *parent) : QDialog(parent) {
@@ -999,6 +1005,107 @@ static bool askForMachine(QWidget *parent, const HubNodes::Node *was) {
   }
 }
 
+namespace {
+
+// What a machine's /system says, in the words the web page's cards use (H7).
+QString machineWhen(const QString &iso) {
+  const QDateTime at = QDateTime::fromString(iso, Qt::ISODate);
+  return at.isValid() ? QLocale().toString(at.toLocalTime(), QLocale::ShortFormat) : iso;
+}
+
+QString machineState(const QJsonObject &s) {
+  const int moving = s.value(QStringLiteral("transferring")).toInt();
+  const int running = s.value(QStringLiteral("runningJobs")).toInt();
+  QStringList parts;
+  parts << (moving ? QObject::tr("%1 moving · %2/s")
+                         .arg(moving)
+                         .arg(FormatBytes(qint64(s.value(QStringLiteral("speed")).toDouble())))
+                   : running ? QObject::tr("%1 running").arg(running)
+                             : QObject::tr("idle"));
+  const int queued = s.value(QStringLiteral("queued")).toInt();
+  if (queued) {
+    parts << (s.value(QStringLiteral("queueRunning")).toBool()
+                  ? QObject::tr("%1 queued").arg(queued)
+                  : QObject::tr("%1 queued (paused)").arg(queued));
+  }
+  if (!s.value(QStringLiteral("schedulerRunning")).toBool(true)) {
+    parts << QObject::tr("scheduler paused");
+  }
+  return QObject::tr("online · %1").arg(parts.join(QStringLiteral(" · ")));
+}
+
+// Empty when there is none -- or when the machine is too old to say.
+QString machineFailed(const QJsonObject &s) {
+  const QJsonObject f = s.value(QStringLiteral("lastFailed")).toObject();
+  if (f.isEmpty()) {
+    return QString();
+  }
+  QString what = f.value(QStringLiteral("taskName")).toString();
+  if (what.isEmpty()) {
+    what = f.value(QStringLiteral("info")).toString();
+  }
+  return QObject::tr("failed: %1 · %2")
+      .arg(what.isEmpty() ? QObject::tr("a run") : what,
+           machineWhen(f.value(QStringLiteral("finishedAt")).toString()));
+}
+
+QString machineNext(const QJsonObject &s) {
+  const QJsonObject n = s.value(QStringLiteral("nextRun")).toObject();
+  if (n.isEmpty()) {
+    return QString();
+  }
+  QString what = n.value(QStringLiteral("name")).toString();
+  if (what.isEmpty()) {
+    what = n.value(QStringLiteral("taskName")).toString();
+  }
+  QString words = QObject::tr("next: %1 · %2")
+                      .arg(what.isEmpty() ? QObject::tr("a schedule") : what,
+                           machineWhen(n.value(QStringLiteral("at")).toString()));
+  if (!s.value(QStringLiteral("schedulerRunning")).toBool(true)) {
+    words += QObject::tr(" (scheduler paused)");
+  }
+  return words;
+}
+
+// Every machine that answered, added up (H7).
+struct MachineTally {
+  int asked = 0;
+  int answered = 0;
+  int online = 0;
+  int moving = 0;
+  int failed = 0;
+  double speed = 0;
+  void add(const QJsonObject &s) {
+    ++online;
+    moving += s.value(QStringLiteral("transferring")).toInt();
+    speed += s.value(QStringLiteral("speed")).toDouble();
+    if (s.value(QStringLiteral("lastFailed")).isObject()) {
+      ++failed;
+    }
+  }
+  QString words() const {
+    QStringList parts;
+    parts << QObject::tr("%1 of %2 online").arg(online).arg(asked);
+    parts << (moving ? QObject::tr("%1 moving · %2/s all together")
+                           .arg(moving)
+                           .arg(FormatBytes(qint64(speed)))
+                     : QObject::tr("nothing moving"));
+    const int off = answered - online;
+    if (off) {
+      parts << QObject::tr("%1 offline").arg(off);
+    }
+    if (answered < asked) {
+      parts << QObject::tr("asking %1 more…").arg(asked - answered);
+    }
+    if (failed) {
+      parts << QObject::tr("%1 with a failed run").arg(failed);
+    }
+    return parts.join(QStringLiteral(" · "));
+  }
+};
+
+} // namespace
+
 void PreferencesDialog::addMachinesTab() {
   auto *page = new QWidget(this);
   auto *layout = new QVBoxLayout(page);
@@ -1010,15 +1117,24 @@ void PreferencesDialog::addMachinesTab() {
   about->setWordWrap(true);
   layout->addWidget(about);
 
-  auto *table = new QTableWidget(0, 3, page);
+  auto *table = new QTableWidget(0, 5, page);
   table->setObjectName(QStringLiteral("machines"));
-  table->setHorizontalHeaderLabels({tr("Machine"), tr("Address"), tr("Now")});
+  table->setHorizontalHeaderLabels(
+      {tr("Machine"), tr("Address"), tr("Now"), tr("Last failed"), tr("Next run")});
   table->horizontalHeader()->setStretchLastSection(true);
   table->setSelectionBehavior(QAbstractItemView::SelectRows);
   table->setSelectionMode(QAbstractItemView::SingleSelection);
   table->setEditTriggers(QAbstractItemView::NoEditTriggers);
   table->verticalHeader()->hide();
   layout->addWidget(table);
+
+  // This machine and all of them together, as the top of the web page's
+  // Machines tab says it (H7, H8).
+  auto *total = new QLabel(page);
+  total->setObjectName(QStringLiteral("machinesTotal"));
+  total->setWordWrap(true);
+  total->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  layout->addWidget(total);
 
   auto *row = new QHBoxLayout();
   auto button = [&](const QString &name, const QString &text) {
@@ -1052,7 +1168,9 @@ void PreferencesDialog::addMachinesTab() {
       name->setData(Qt::UserRole, node.id);
       table->setItem(at, 0, name);
       table->setItem(at, 1, new QTableWidgetItem(node.url.toString()));
-      table->setItem(at, 2, new QTableWidgetItem(QString()));
+      for (int column = 2; column < table->columnCount(); ++column) {
+        table->setItem(at, column, new QTableWidgetItem(QString()));
+      }
       if (node.id == was) {
         table->setCurrentCell(at, 0);
       }
@@ -1076,6 +1194,74 @@ void PreferencesDialog::addMachinesTab() {
   fill();
   enable();
   connect(table, &QTableWidget::itemSelectionChanged, this, enable);
+
+  // Each machine asked for its /system -- this one straight from the core,
+  // the others through HubNodes::Test with their keys -- when the tab is
+  // shown and every ten seconds while it is. Each fills its row as it
+  // answers; one that is off does not hold up the rest.
+  auto refresh = [table, total]() {
+    auto tally = std::make_shared<MachineTally>();
+    const QJsonObject here = ApiServer::systemSummary();
+    tally->add(here);
+    QStringList hereWords{machineState(here)};
+    for (const QString &more : {machineFailed(here), machineNext(here)}) {
+      if (!more.isEmpty()) {
+        hereWords << more;
+      }
+    }
+    const QString hereLine = QObject::tr("This machine: %1").arg(hereWords.join(QStringLiteral(" · ")));
+    const QList<HubNodes::Node> nodes = HubNodes::List();
+    tally->asked = int(nodes.size()) + 1;
+    tally->answered = 1;
+    QPointer<QLabel> heldTotal(total);
+    auto show = [tally, hereLine, heldTotal]() {
+      if (heldTotal) {
+        heldTotal->setText(hereLine + QLatin1Char('\n') +
+                           QObject::tr("All together: %1").arg(tally->words()));
+      }
+    };
+    show();
+    QPointer<QTableWidget> held(table);
+    for (const HubNodes::Node &node : nodes) {
+      const QString id = node.id;
+      HubNodes::Test(id, table, [held, id, tally, show](int, const QString &why,
+                                                       const QJsonObject &system) {
+        ++tally->answered;
+        if (why.isEmpty()) {
+          tally->add(system);
+        }
+        show();
+        if (!held) {
+          return;
+        }
+        for (int r = 0; r < held->rowCount(); ++r) {
+          if (held->item(r, 0)->data(Qt::UserRole).toString() != id) {
+            continue;
+          }
+          held->item(r, 2)->setText(why.isEmpty() ? machineState(system)
+                                                  : QObject::tr("offline · %1").arg(why));
+          held->item(r, 3)->setText(why.isEmpty() ? machineFailed(system) : QString());
+          held->item(r, 3)->setForeground(QColor(Qt::red));
+          held->item(r, 4)->setText(why.isEmpty() ? machineNext(system) : QString());
+        }
+        held->resizeColumnsToContents();
+      });
+    }
+  };
+  auto *every = new QTimer(page);
+  every->setObjectName(QStringLiteral("machinesEvery"));
+  every->setInterval(10000);
+  connect(every, &QTimer::timeout, page, [page, refresh]() {
+    if (page->isVisible()) {
+      refresh();
+    }
+  });
+  every->start();
+  connect(ui.tabWidget, &QTabWidget::currentChanged, page, [this, page, refresh]() {
+    if (ui.tabWidget->currentWidget() == page) {
+      refresh();
+    }
+  });
 
   connect(add, &QPushButton::clicked, this, [=]() {
     if (askForMachine(this, nullptr)) {
@@ -1117,10 +1303,12 @@ void PreferencesDialog::addMachinesTab() {
       for (int r = 0; r < held->rowCount(); ++r) {
         if (held->item(r, 0)->data(Qt::UserRole).toString() == id) {
           held->item(r, 2)->setText(
-              why.isEmpty() ? QObject::tr("online · rclone %1 · %2 running")
-                                  .arg(system.value(QStringLiteral("rcloneVersion")).toString())
-                                  .arg(system.value(QStringLiteral("runningJobs")).toInt())
+              why.isEmpty() ? QObject::tr("%1 · rclone %2")
+                                  .arg(machineState(system),
+                                       system.value(QStringLiteral("rcloneVersion")).toString())
                             : QObject::tr("offline · %1").arg(why));
+          held->item(r, 3)->setText(why.isEmpty() ? machineFailed(system) : QString());
+          held->item(r, 4)->setText(why.isEmpty() ? machineNext(system) : QString());
         }
       }
     });

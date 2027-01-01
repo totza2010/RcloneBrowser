@@ -176,7 +176,8 @@ tests/ui/.venv/Scripts/python tests/ui/check_ui.py --container rclonebrowser-dev
 - กลุ่ม `machines` (V-97) เพิ่มเครื่องชั่วคราวผ่าน API (ตัวเองในชื่อ `ui-self` กับพอร์ตที่ปิด `ui-off`) แล้วลบทิ้งตอนจบ ·
   `--from-source` ใช้ไฟล์หน้าเว็บจาก `src/webui` กับหน้าใต้ `/n/<id>/` ด้วย ·
   ข้อ Desktop (V-98) ตั้งที่อยู่ desktop ของ `ui-self` ให้ชี้ที่หน้าของตัวเอง แทน selkies ต้องใช้ core ที่มี H4
-  (container ที่ build ใหม่) ไม่พอแค่ `--from-source` · ข้อหน้าแรก (V-99) รับได้ทั้งภาพ (image มีหน้าต่าง) และคำแทน (Lite)
+  (container ที่ build ใหม่) ไม่พอแค่ `--from-source` · ข้อหน้าแรก (V-99) รับได้ทั้งภาพ (image มีหน้าต่าง) และคำแทน (Lite) ·
+  ข้อ failed/next (V-101) ให้ `/system` ของ `ui-self` ตอบ `lastFailed` / `nextRun` ผ่าน `page.route` — ไม่สร้างงานล้มหรือตารางเวลาบนเครื่องจริง
 
 **ข้อไหน FAIL**: เมื่อสิ่งที่มันตรวจเองไม่เป็นตามนั้น **หรือ** มีอย่างใดอย่างหนึ่งต่อไปนี้ระหว่างทาง:
 แถบ error (#toast) · error ในกล่องผล · คำขอ `/api/` ได้ 4xx/5xx · JavaScript error / console error —

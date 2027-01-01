@@ -85,6 +85,11 @@ public:
   // The picture now, as the route gives it; empty with no window.
   static QByteArray grabScreen();
 
+  // What GET /api/v1/system says: what is moving and how fast, the queue,
+  // the scheduler, the last run that failed and the next one due. One
+  // function, so a hub's overview in the window says what the page says.
+  static QJsonObject systemSummary();
+
   // Who the request being answered came from. One request is answered at a
   // time, on this thread, so this is the one being answered.
   QString mCallerName;

@@ -486,6 +486,88 @@ void ApiServer::setStreamIdleLimitMs(qint64 ms) { gStreamIdleOverrideMs = ms; }
 
 void ApiServer::setScreenGrab(ScreenGrab grab) { gScreenGrab = std::move(grab); }
 
+QJsonObject ApiServer::systemSummary() {
+  // Everything moving at once, for a dashboard: the speeds of the running
+  // transfers added up.
+  double speed = 0;
+  int transferring = 0;
+  for (const RunningJob *job : JobRegistry::instance().jobs()) {
+    if (job->isRunning() && job->kind() == JobKind::Transfer) {
+      ++transferring;
+      speed += job->stats().valid ? job->stats().speed : 0;
+    }
+  }
+  QJsonObject object;
+  object.insert(QStringLiteral("rcloneVersion"),
+                GetSettings()->value("Settings/rcloneVersion").toString());
+  object.insert(QStringLiteral("runningJobs"),
+                JobRegistry::instance().runningCount());
+  object.insert(QStringLiteral("queued"), JobQueue::instance().count());
+  object.insert(QStringLiteral("queueRunning"),
+                JobQueue::instance().isRunning());
+  object.insert(QStringLiteral("schedulerRunning"),
+                SchedulerStore::instance().isRunning());
+  object.insert(QStringLiteral("coreStarted"),
+                AppCore::instance().isStarted());
+  object.insert(QStringLiteral("transferring"), transferring);
+  object.insert(QStringLiteral("speed"), speed); // bytes per second, all together
+  // What POST /remotes/{name}/serve takes, so a page need not know.
+  QJsonArray protocols;
+  for (const QString &protocol : RemoteOps::ServeProtocols()) {
+    QJsonObject one;
+    one.insert(QStringLiteral("protocol"), protocol);
+    one.insert(QStringLiteral("defaultPort"),
+               int(RemoteOps::DefaultServePort(protocol)));
+    protocols.append(one);
+  }
+  object.insert(QStringLiteral("serveProtocols"), protocols);
+  // The newest run that failed, so an overview of several machines can say
+  // which one needs looking at without opening each one's history.
+  RunHistory::Search failed;
+  failed.limit = 1;
+  failed.state = QStringLiteral("error");
+  const QList<JobRunRecord> failedRuns = RunHistory::search(failed);
+  if (failedRuns.isEmpty()) {
+    object.insert(QStringLiteral("lastFailed"), QJsonValue());
+  } else {
+    const JobRunRecord &run = failedRuns.first();
+    QJsonObject one;
+    one.insert(QStringLiteral("requestId"), run.requestId);
+    one.insert(QStringLiteral("taskName"), run.taskName);
+    one.insert(QStringLiteral("info"), run.info);
+    one.insert(QStringLiteral("finishedAt"),
+               stamp(run.finishedAt ? run.finishedAt : run.startedAt));
+    object.insert(QStringLiteral("lastFailed"), one);
+  }
+
+  // The soonest of the active schedules. Said even while the scheduler is
+  // paused: schedulerRunning says that, and the page puts the two together.
+  const QDateTime now = QDateTime::currentDateTime();
+  const Schedule *soonest = nullptr;
+  QDateTime soonestAt;
+  for (const Schedule &schedule : SchedulerStore::instance().schedules()) {
+    if (!schedule.active) {
+      continue;
+    }
+    const QDateTime at = schedule.nextRun(now);
+    if (at.isValid() && (!soonestAt.isValid() || at < soonestAt)) {
+      soonest = &schedule;
+      soonestAt = at;
+    }
+  }
+  if (soonest == nullptr) {
+    object.insert(QStringLiteral("nextRun"), QJsonValue());
+  } else {
+    QJsonObject one;
+    one.insert(QStringLiteral("id"), soonest->id);
+    one.insert(QStringLiteral("name"), soonest->name);
+    one.insert(QStringLiteral("taskName"), soonest->taskName);
+    one.insert(QStringLiteral("at"), stamp(soonestAt.toMSecsSinceEpoch()));
+    object.insert(QStringLiteral("nextRun"), one);
+  }
+  return object;
+}
+
 QByteArray ApiServer::grabScreen() { return gScreenGrab ? gScreenGrab() : QByteArray(); }
 
 void ApiServer::watchStream(const QString &requestId) {
@@ -4401,41 +4483,7 @@ int ApiServer::get(const HttpRequest &request, QByteArray *body,
   }
 
   if (path == QLatin1String("/api/v1/system")) {
-    // Everything moving at once, for a dashboard: the speeds of the running
-    // transfers added up.
-    double speed = 0;
-    int transferring = 0;
-    for (const RunningJob *job : JobRegistry::instance().jobs()) {
-      if (job->isRunning() && job->kind() == JobKind::Transfer) {
-        ++transferring;
-        speed += job->stats().valid ? job->stats().speed : 0;
-      }
-    }
-    QJsonObject object;
-    object.insert(QStringLiteral("rcloneVersion"),
-                  GetSettings()->value("Settings/rcloneVersion").toString());
-    object.insert(QStringLiteral("runningJobs"),
-                  JobRegistry::instance().runningCount());
-    object.insert(QStringLiteral("queued"), JobQueue::instance().count());
-    object.insert(QStringLiteral("queueRunning"),
-                  JobQueue::instance().isRunning());
-    object.insert(QStringLiteral("schedulerRunning"),
-                  SchedulerStore::instance().isRunning());
-    object.insert(QStringLiteral("coreStarted"),
-                  AppCore::instance().isStarted());
-    object.insert(QStringLiteral("transferring"), transferring);
-    object.insert(QStringLiteral("speed"), speed); // bytes per second, all together
-    // What POST /remotes/{name}/serve takes, so a page need not know.
-    QJsonArray protocols;
-    for (const QString &protocol : RemoteOps::ServeProtocols()) {
-      QJsonObject one;
-      one.insert(QStringLiteral("protocol"), protocol);
-      one.insert(QStringLiteral("defaultPort"),
-                 int(RemoteOps::DefaultServePort(protocol)));
-      protocols.append(one);
-    }
-    object.insert(QStringLiteral("serveProtocols"), protocols);
-    *body = toJson(object);
+    *body = toJson(systemSummary());
     return 200;
   }
 

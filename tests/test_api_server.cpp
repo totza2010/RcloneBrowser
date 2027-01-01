@@ -332,6 +332,102 @@ private slots:
     QVERIFY(object.contains(QStringLiteral("queued")));
     QVERIFY(object.contains(QStringLiteral("queueRunning")));
     QVERIFY(object.contains(QStringLiteral("coreStarted")));
+    // Said even when there is nothing to say, so a hub can tell "none" from
+    // "a machine too old to say" (H7).
+    QVERIFY(object.contains(QStringLiteral("lastFailed")));
+    QVERIFY(object.contains(QStringLiteral("nextRun")));
+  }
+
+  // What a hub's overview shows of each machine without opening it: the
+  // newest run that failed and the soonest schedule (H7).
+  void theSystemSaysTheLastFailureAndTheNextRun() {
+    JobRunRecord older;
+    older.requestId = QStringLiteral("{h7-older-failure}");
+    older.taskName = QStringLiteral("older failure");
+    older.kind = QStringLiteral("transfer");
+    older.state = QStringLiteral("error");
+    older.startedAt = QDateTime::currentMSecsSinceEpoch() - 60000;
+    older.finishedAt = older.startedAt + 1000;
+    QVERIFY(RunHistory::recordFinished(older));
+
+    JobRunRecord newest = older;
+    newest.requestId = QStringLiteral("{h7-newest-failure}");
+    newest.taskName = QStringLiteral("nightly move");
+    newest.info = QStringLiteral("move C:/films to fake:films");
+    newest.startedAt = QDateTime::currentMSecsSinceEpoch() - 2000;
+    newest.finishedAt = newest.startedAt + 1000;
+    QVERIFY(RunHistory::recordFinished(newest));
+
+    // Newer than both, but it did not fail.
+    JobRunRecord fine = newest;
+    fine.requestId = QStringLiteral("{h7-fine}");
+    fine.taskName = QStringLiteral("went fine");
+    fine.state = QStringLiteral("finished");
+    fine.startedAt = QDateTime::currentMSecsSinceEpoch() - 500;
+    fine.finishedAt = fine.startedAt + 100;
+    QVERIFY(RunHistory::recordFinished(fine));
+
+    Schedule later;
+    later.id = QUuid::createUuid().toString();
+    later.name = QStringLiteral("h7 once a year");
+    later.active = true;
+    later.dailyMode = false;
+    later.cronMode = true;
+    later.cron = QStringLiteral("0 3 1 1 *");
+    SchedulerStore::instance().add(later);
+
+    Schedule soonest = later;
+    soonest.id = QUuid::createUuid().toString();
+    soonest.name = QStringLiteral("h7 every minute");
+    soonest.taskName = QStringLiteral("the task it runs");
+    soonest.cron = QStringLiteral("* * * * *");
+    SchedulerStore::instance().add(soonest);
+
+    // Sooner still, but switched off.
+    Schedule off = soonest;
+    off.id = QUuid::createUuid().toString();
+    off.name = QStringLiteral("h7 switched off");
+    off.active = false;
+    SchedulerStore::instance().add(off);
+
+    const auto forget = qScopeGuard([&]() {
+      for (const QString &id : {later.id, soonest.id, off.id}) {
+        SchedulerStore::instance().remove(id);
+      }
+    });
+
+    const QJsonObject object = bodyOf(ask("GET", "/api/v1/system", mToken)).object();
+
+    const QJsonObject failed = object.value(QStringLiteral("lastFailed")).toObject();
+    QCOMPARE(failed.value(QStringLiteral("requestId")).toString(), newest.requestId);
+    QCOMPARE(failed.value(QStringLiteral("taskName")).toString(), newest.taskName);
+    QCOMPARE(failed.value(QStringLiteral("info")).toString(), newest.info);
+    QCOMPARE(QDateTime::fromString(failed.value(QStringLiteral("finishedAt")).toString(),
+                                   Qt::ISODate).toMSecsSinceEpoch() / 1000,
+             newest.finishedAt / 1000);
+
+    const QJsonObject next = object.value(QStringLiteral("nextRun")).toObject();
+    QCOMPARE(next.value(QStringLiteral("id")).toString(), soonest.id);
+    QCOMPARE(next.value(QStringLiteral("name")).toString(), soonest.name);
+    QCOMPARE(next.value(QStringLiteral("taskName")).toString(), soonest.taskName);
+    const QDateTime at = QDateTime::fromString(next.value(QStringLiteral("at")).toString(),
+                                               Qt::ISODate);
+    QVERIFY(at.isValid());
+    QVERIFY2(at > QDateTime::currentDateTime().addSecs(-1) &&
+                 at <= QDateTime::currentDateTime().addSecs(61),
+             qPrintable(at.toString(Qt::ISODate)));
+
+    // With every schedule switched off there is nothing next, said as null.
+    const QList<Schedule> all = SchedulerStore::instance().schedules();
+    QList<Schedule> paused = all;
+    for (Schedule &one : paused) {
+      one.active = false;
+    }
+    SchedulerStore::instance().setAll(paused);
+    const QJsonValue none = bodyOf(ask("GET", "/api/v1/system", mToken))
+                                .object().value(QStringLiteral("nextRun"));
+    SchedulerStore::instance().setAll(all);
+    QVERIFY2(none.isNull(), qPrintable(QJsonDocument(QJsonObject{{"nextRun", none}}).toJson()));
   }
 
   void theListsAreListsEvenWhenEmpty() {
@@ -4027,6 +4123,13 @@ private slots:
     QVERIFY(rc.listen(QHostAddress::LocalHost, 0));
     qputenv("FAKE_RCLONE_RC_PORT", QByteArray::number(rc.serverPort()));
     qputenv("FAKE_RCLONE_SLEEP_MS", "4000");
+    // In a container both come with docker/.env, and the script needs neither.
+    qputenv("RCLONE_CONFIG_PASS", "conf-secret");
+    qputenv("RB_STREAM_PASSWORD", "window-secret");
+    const auto forget = qScopeGuard([]() {
+      qunsetenv("RCLONE_CONFIG_PASS");
+      qunsetenv("RB_STREAM_PASSWORD");
+    });
 
     // What a page with the job open hears: the script's end is news of its
     // own, while the mount goes on with no figures to carry it.
@@ -4060,6 +4163,8 @@ private slots:
     QCOMPARE(output.at(0).toString(), QStringLiteral("mounted on X:"));
     // Handed the remote-control login, which never comes back out.
     QCOMPARE(output.at(1).toString(), QStringLiteral("login *** ***"));
+    // And not this program's own secrets.
+    QCOMPARE(output.at(2).toString(), QStringLiteral("secret [][]"));
     QCOMPARE(reported.value(QStringLiteral("running")).toBool(), false);
     // Heard while the mount is still up -- not only in the news of its end,
     // which comes when the fake rclone quits.
@@ -4123,13 +4228,6 @@ private slots:
     QTemporaryDir given;
     QTemporaryDir other;
     const QString root = givenFolder(&given);
-    // In a container both come with docker/.env, and the script needs neither.
-    qputenv("RCLONE_CONFIG_PASS", "conf-secret");
-    qputenv("RB_STREAM_PASSWORD", "window-secret");
-    const auto forget = qScopeGuard([]() {
-      qunsetenv("RCLONE_CONFIG_PASS");
-      qunsetenv("RB_STREAM_PASSWORD");
-    });
 
     // Where a chooser starts: the roots.
     const QByteArray top = ask("GET", "/api/v1/local/ls", mToken);
@@ -4163,8 +4261,6 @@ private slots:
     // Like everything else, not without a secret.
     QCOMPARE(statusOf(ask("GET", "/api/v1/local/ls", QByteArray())), 401);
     qunsetenv("RB_LOCAL_ROOTS");
-    // And not this program's own secrets.
-    QCOMPARE(output.at(2).toString(), QStringLiteral("secret [][]"));
   }
 
   // An upload is a transfer from then on, and a folder lands under its own

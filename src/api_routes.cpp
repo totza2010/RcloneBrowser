@@ -58,7 +58,10 @@ QList<Route> build() {
         "", "", "200: the description", true),
       r("GET", "/api/v1/system", kSystem, "The state of the program",
         "rclone's version, whether the queue and the scheduler are running, "
-        "how many jobs are running and how many are queued."),
+        "how many jobs are running and how many are queued, how fast the "
+        "transfers are going all together, the newest run that failed "
+        "(lastFailed) and the soonest active schedule (nextRun), each null "
+        "when there is none."),
       r("GET", "/api/v1/rclone/flags", kSystem,
         "The flags a task may be given",
         "What the rclone on this machine says it accepts, less the ones a "

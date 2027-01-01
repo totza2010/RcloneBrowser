@@ -2834,15 +2834,45 @@ async function machineState(id) {
   }
 }
 
-function machineStateText(state) {
+function machineStateText(state, id) {
   if (state.off) return '<span class="tag error">offline</span> <span class="muted">' + esc(state.off) + "</span>";
   const s = state.system;
   const parts = [s.transferring ? s.transferring + " moving · " + bytes(s.speed || 0) + "/s"
                                 : (s.runningJobs ? s.runningJobs + " running" : "idle")];
   if (s.queued) parts.push(s.queued + " queued" + (s.queueRunning ? "" : " (paused)"));
   if (!s.schedulerRunning) parts.push("scheduler paused");
-  return '<span class="tag finished">online</span> ' + esc(parts.join(" · ")) +
+  // H7: what needs looking at, and what comes next, without opening it. A
+  // machine too old to say either has neither key, and gets neither line.
+  let more = "";
+  const f = s.lastFailed;
+  if (f) {
+    more += '<div class="small" data-machine-failed="' + esc(id) + '">' +
+      '<a class="error" href="' + esc(machineBase(id) + "#/history/" + encodeURIComponent(f.requestId)) + '">failed: ' +
+      esc(f.taskName || f.info || "a run") + "</a> " +
+      '<span class="muted">' + esc(when(f.finishedAt)) + "</span></div>";
+  }
+  const n = s.nextRun;
+  if (n) {
+    more += '<div class="small muted" data-machine-next="' + esc(id) + '">next: ' +
+      esc(n.name || n.taskName || "a schedule") + " · " + esc(when(n.at)) +
+      (s.schedulerRunning ? "" : " (scheduler paused)") + "</div>";
+  }
+  return '<span class="tag finished">online</span> ' + esc(parts.join(" · ")) + more +
     '<div class="muted small">rclone ' + esc(s.rcloneVersion || "?") + "</div>";
+}
+
+// H7: every machine that answered, added up, above the cards.
+function machineTotalsText(states) {
+  const on = states.filter((x) => !x.off && x.system);
+  const off = states.length - on.length;
+  const moving = on.reduce((n, x) => n + (x.system.transferring || 0), 0);
+  const speed = on.reduce((n, x) => n + (x.system.speed || 0), 0);
+  const failed = on.filter((x) => x.system.lastFailed).length;
+  const parts = [on.length + " of " + states.length + " online"];
+  parts.push(moving ? moving + " moving · " + bytes(speed) + "/s all together" : "nothing moving");
+  if (off) parts.push(off + " offline");
+  if (failed) parts.push(failed + " with a failed run");
+  return parts.join(" · ");
 }
 
 async function drawMachines(editing) {
@@ -2891,6 +2921,7 @@ async function drawMachines(editing) {
     '<p class="muted">Other machines running Rclone Browser, opened from here with this page\'s sign-in: ' +
     "each keeps its own transfers, files and history, and this one only hands its page on " +
     "(<code>/n/&lt;id&gt;/</code>). Only an administrator of this machine gets through.</p>" +
+    '<p id="machines-total"><span class="muted">asking every machine…</span></p>' +
     '<div class="machine-grid">' + cards.join("") + "</div>" +
     '<p><button type="button" class="ghost small" id="machines-refresh">Ask again</button></p>' +
     "</div>" +
@@ -2982,12 +3013,18 @@ function fillMachineShots(all) {
 
 // Every machine asked at once; each row filled as its answer comes.
 function fillMachineStates(all) {
-  for (const m of all) {
+  const asked = all.map((m) =>
     machineState(m.id).then((state) => {
       const cell = $("tab-machines").querySelector('[data-machine-state="' + CSS.escape(m.id) + '"]');
-      if (cell) cell.innerHTML = machineStateText(state);
-    });
-  }
+      if (cell) cell.innerHTML = machineStateText(state, m.id);
+      return state;
+    }));
+  // Each machine is asked for at most three seconds, so this comes at most
+  // three seconds after the last card filled in.
+  Promise.all(asked).then((states) => {
+    const line = $("machines-total");
+    if (line) line.textContent = machineTotalsText(states);
+  });
 }
 
 $("tab-machines").addEventListener("click", async (event) => {

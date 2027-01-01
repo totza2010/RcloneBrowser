@@ -26,6 +26,7 @@
 #include "progress_dialog.h"
 #include "remote_widget.h"
 #include "utils.h"
+#include "run_history.h"
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -45,6 +46,8 @@
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QElapsedTimer>
+#include <QScopeGuard>
 #include <QToolButton>
 #include <QUuid>
 #include <QtTest>
@@ -1016,6 +1019,76 @@ private slots:
     QCOMPARE(seen->afterNo, 1);
     QCOMPARE(seen->afterYes, 0);
     QVERIFY(!HubNodes::Find(QStringLiteral("window-test"), nullptr));
+  }
+
+  // Preferences → Machines says how each one is, as the web page's cards do
+  // (H7, H8): this machine's newest failed run and the totals under the
+  // table, a machine that does not answer as offline in its row.
+  void theMachinesTabSaysHowEachOneIs() {
+    JobRunRecord run;
+    run.requestId = QStringLiteral("{window-h8-failed}");
+    run.taskName = QStringLiteral("window h8 failure");
+    run.kind = QStringLiteral("transfer");
+    run.state = QStringLiteral("error");
+    run.startedAt = QDateTime::currentMSecsSinceEpoch() + 60000; // the newest there is
+    run.finishedAt = run.startedAt + 1000;
+    QVERIFY(RunHistory::recordFinished(run));
+
+    HubNodes::Node off;
+    off.id = QStringLiteral("window-h8-off");
+    off.name = QStringLiteral("Window H8 off");
+    off.url = QUrl(QStringLiteral("http://127.0.0.1:9"));
+    off.key = QStringLiteral("nothing");
+    QString why;
+    HubNodes::Remove(off.id);
+    QVERIFY2(HubNodes::Add(off, &why), qPrintable(why));
+    const auto forget = qScopeGuard([&]() { HubNodes::Remove(off.id); });
+
+    auto *menuItem = mWindow->findChild<QAction *>(QStringLiteral("preferences"));
+    QVERIFY(menuItem != nullptr);
+    struct Seen {
+      QString total;
+      QString row;
+      int columns = 0;
+    };
+    auto seen = std::make_shared<Seen>();
+    auto done = onNextBox([seen](QWidget *box) {
+      auto *table = box->findChild<QTableWidget *>(QStringLiteral("machines"));
+      auto *total = box->findChild<QLabel *>(QStringLiteral("machinesTotal"));
+      auto *tabs = box->findChild<QTabWidget *>();
+      if (table != nullptr && total != nullptr && tabs != nullptr) {
+        seen->columns = table->columnCount();
+        // Shown, as a person would: the tab asks every machine when opened.
+        tabs->setCurrentWidget(table->parentWidget());
+        QElapsedTimer waited;
+        waited.start();
+        auto rowText = [table]() {
+          for (int r = 0; r < table->rowCount(); ++r) {
+            if (table->item(r, 0)->data(Qt::UserRole).toString() == QLatin1String("window-h8-off")) {
+              return table->item(r, 2)->text();
+            }
+          }
+          return QString();
+        };
+        while (waited.elapsed() < 15000 &&
+               !(rowText().startsWith(QLatin1String("offline")) &&
+                 total->text().contains(QLatin1String("offline")))) {
+          QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        }
+        seen->total = total->text();
+        seen->row = rowText();
+      }
+      box->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Cancel)->click();
+    });
+    menuItem->trigger();
+    QTRY_VERIFY(done->seen);
+    QTRY_VERIFY_WITH_TIMEOUT(!seen->total.isEmpty() || seen->columns > 0, 20000);
+    QCOMPARE(seen->columns, 5);
+    QVERIFY2(seen->row.startsWith(QLatin1String("offline")), qPrintable(seen->row));
+    QVERIFY2(seen->total.contains(QLatin1String("This machine: online")), qPrintable(seen->total));
+    QVERIFY2(seen->total.contains(QLatin1String("failed: window h8 failure")), qPrintable(seen->total));
+    QVERIFY2(seen->total.contains(QLatin1String("1 offline")), qPrintable(seen->total));
+    QVERIFY2(seen->total.contains(QLatin1String("with a failed run")), qPrintable(seen->total));
   }
 
   // A job's card: Stop asks first; No leaves it running, Yes stops it.
