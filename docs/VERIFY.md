@@ -2247,6 +2247,7 @@ marker: `ProcessFor` ใน `rclone_config.cpp`
 marker: `docker/compose.hub.yaml` · `RB_HUB_BIND` / `RB_HUB_WEB_PORT` / `RB_HUB_TAG` ใน `docker/.env.example`
 
 ศูนย์กลางเป็น image แบบเว็บอย่างเดียว ไม่มี rclone.conf ไม่ส่งไฟล์เอง ใช้ Tailscale ของเครื่องแม่ (ไม่มี Tailscale ใน container)
+เครื่องลูกเพิ่มได้ 2 แบบ: ที่อยู่ใน tailnet (`RB_BIND` ต้องเป็น IP — ใส่ชื่อเครื่อง Docker ไม่รับ) หรือโดเมนของ reverse proxy ที่มีอยู่แล้ว (ต้องเป็นโดเมนของหน้าเว็บ ไม่มี middleware ล็อกอินคั่น)
 เปิดที่ `http://localhost:19998` (loopback) · `RB_HUB_BIND` = IP tailscale ถ้าจะเปิดจาก tailnet · ชื่อ project พอร์ต และ volume แยกจากตัวจริง
 
 | # | ทำอะไร | ต้องได้อะไร | ผล | ผู้ทดสอบ / วันที่ |
@@ -2254,7 +2255,8 @@ marker: `docker/compose.hub.yaml` · `RB_HUB_BIND` / `RB_HUB_WEB_PORT` / `RB_HUB
 | 1 | `docker compose -f docker/compose.hub.yaml config` | ผ่าน · service เดียว · พอร์ต `127.0.0.1:19998` | ✅ **PASS** | AI / 2027-01-01 |
 | 2 | `up -d` ด้วย image ที่ build จากเครื่องนี้ (`RB_IMAGE=rclonebrowser RB_HUB_TAG=hub-test`) | ตอบ ping ที่ 19998 · เพิ่มเครื่อง 19991 (`host.docker.internal`) → test ok · `/n/devbox/api/v1/system` มาจากเครื่องนั้น · `down -v` แล้ว | ✅ **PASS** | AI / 2027-01-01 |
 | 3 | container ถึง tailnet ผ่าน Tailscale ของเครื่องแม่ | ping IP 100.x ของเครื่องใน tailnet ได้ · ชื่อ MagicDNS สั้น (`downloader`) resolve ได้ | ✅ **PASS** | AI / 2027-01-01 · image `hub-test` |
-| 4 | **ด้วยมือ** · `up -d` · เพิ่ม saltbox (`http://saltbox-1:19999` หรือ IP 100.x + key admin) | การ์ด saltbox online · เปิดหน้าเครื่องนั้นได้ · ภาพหน้าต่างขึ้นถ้ามี — อ่านอย่างเดียว **ห้าม stop งานจริง** | ⬜ | |
+| 4 | **ด้วยมือ** · `up -d` · เพิ่ม saltbox (`https://rcloneweb.<domain>` + key admin ที่สร้างบนหน้านั้น — หรือ `http://saltbox-1:19999` ถ้าเปิดพอร์ตให้ tailnet) | การ์ด saltbox online · เปิดหน้าเครื่องนั้นได้ · ภาพหน้าต่างขึ้นถ้ามี — อ่านอย่างเดียว **ห้าม stop งานจริง** | ⬜ | |
+| 4b | ผ่านโดเมนของ traefik แทนพอร์ต: `https://rcloneweb.<domain>` (หน้าเว็บของ saltbox) | `/api/v1/ping` = `{"ok":true}` · `/system` ไม่มี key → 401 ของโปรแกรมเอง (ไม่มี middleware ล็อกอินคั่น) · image `dev-web` ผ่าน `compose.hub.yaml` เพิ่มด้วย key ปลอม → Test "it answered, and refused the key" (HTTPS ใช้ได้) · `/n/saltbox/api/v1/ping` 200 · `down -v` แล้ว · `rclonebrowser.<domain>` (หน้าต่าง) = 401 ของ nginx ใช้ไม่ได้ | ✅ **PASS** | AI / 2027-01-01 · อ่านอย่างเดียว ไม่แตะงานบน saltbox |
 | 5 | **ด้วยมือ** · `RB_HUB_BIND=<tailscale ip>` หรือ `tailscale serve --bg --https=8443 19998` แล้วเปิดจากเครื่องอื่นใน tailnet | หน้าศูนย์กลางเปิดได้ · ล็อกอินครั้งเดียวเปิดทุกเครื่องได้ | ⬜ | |
 
 ### V-102 · หน้าต่าง: Preferences → Machines บอกสภาพแต่ละเครื่องและยอดรวม (H8)

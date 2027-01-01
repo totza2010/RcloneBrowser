@@ -117,10 +117,21 @@ docker logs rclonebrowser-hub             # the hub page's token
   there; or leave it on loopback and `tailscale serve --bg --https=8443 19998`
   for HTTPS with a real certificate.
 - **Adding a machine:** on that machine's page make an API key with the admin
-  role; on the hub, Machines -> add its tailnet address
-  (`http://saltbox:19999`) and the key. That machine's page has to be reachable
-  from the tailnet: `RB_BIND` in its own `docker/.env` set to its Tailscale
-  address.
+  role; on the hub, Machines -> add the machine's address and the key. The
+  address is either
+  - **its tailnet address**, `http://saltbox:19999` -- that machine's port has
+    to be published there: `RB_BIND` in its own `docker/.env` set to its
+    Tailscale address (an IP: Docker takes no host names there); or
+  - **the domain its reverse proxy (Traefik, ...) already serves it on**,
+    `https://rcloneweb.example.com` -- nothing to open on that machine. It has
+    to be the domain of the **web page** (port 19999), not of the streamed
+    window (3001), and no sign-in middleware (Authelia, basic auth) may sit in
+    front of it: the hub sends the machine's key and nothing else. A quick
+    check: `curl https://<domain>/api/v1/ping` gives `{"ok":true}`, and
+    `/api/v1/system` without a key gives the program's own
+    `{"error":"a token or a session is required"}`, not a login page.
+    The machine's window picture does not show on its card when the window
+    sits behind the proxy's own password.
 - **Beside a real installation.** Its own project name, port and volume, and
   settings named `RB_HUB_*`, so it can run on a machine that also runs
   `compose.yaml` -- and that machine is added to the hub like any other.
