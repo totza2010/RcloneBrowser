@@ -185,8 +185,12 @@ RUN chmod +x /rb-init /usr/bin/rb-desktop \
 # folders it can upload from and download to. In a container that is what
 # was mounted in from the host, and /media is where compose puts it. More
 # than one is separated by semicolons. See docs/WEB-API-PLAN.md.
+# PUID and PGID 1000, as on the web-only image: the base image's own is 911,
+# and the compose files leave them to docker/.env.
 ENV TITLE="Rclone Browser" \
     RB_MODE=both \
+    PUID=1000 \
+    PGID=1000 \
     RB_LOCAL_ROOTS=/media \
     S6_SERVICES_GRACETIME=10000
 

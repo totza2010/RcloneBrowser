@@ -13,6 +13,10 @@
 #      down what became of them before it goes
 set -eu
 
+# What this image is, whatever docker/.env says for the other one (the
+# compose files hand the whole of it to either).
+export RB_MODE=web
+
 PUID="${PUID:-1000}"
 PGID="${PGID:-1000}"
 if [ "$(id -g abc)" != "$PGID" ]; then
