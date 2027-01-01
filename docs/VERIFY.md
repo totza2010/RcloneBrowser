@@ -2242,6 +2242,21 @@ marker: `ProcessFor` ใน `rclone_config.cpp`
 | 1 | test: กล่องรีโหมดใหม่ · Save · Cancel ทันที · กล่องหาย | หน้าต่างยังอยู่ (ก่อนแก้: crash) | ✅ **PASS** | AI / 2026-10-20 · `test_window` · ไม่มีตัวแก้ → exit 139 · มี → ผ่าน |
 | 2 | หน้าต่าง · New remote… · กรอก · Save แล้วกด Cancel เร็วๆ | หน้าต่างไม่ปิดตัวเอง | ⬜ | |
 
+### V-103 · compose ของศูนย์กลาง: `docker/compose.hub.yaml`
+
+marker: `docker/compose.hub.yaml` · `RB_HUB_BIND` / `RB_HUB_WEB_PORT` / `RB_HUB_TAG` ใน `docker/.env.example`
+
+ศูนย์กลางเป็น image แบบเว็บอย่างเดียว ไม่มี rclone.conf ไม่ส่งไฟล์เอง ใช้ Tailscale ของเครื่องแม่ (ไม่มี Tailscale ใน container)
+เปิดที่ `http://localhost:19998` (loopback) · `RB_HUB_BIND` = IP tailscale ถ้าจะเปิดจาก tailnet · ชื่อ project พอร์ต และ volume แยกจากตัวจริง
+
+| # | ทำอะไร | ต้องได้อะไร | ผล | ผู้ทดสอบ / วันที่ |
+|---|---|---|---|---|
+| 1 | `docker compose -f docker/compose.hub.yaml config` | ผ่าน · service เดียว · พอร์ต `127.0.0.1:19998` | ✅ **PASS** | AI / 2027-01-01 |
+| 2 | `up -d` ด้วย image ที่ build จากเครื่องนี้ (`RB_IMAGE=rclonebrowser RB_HUB_TAG=hub-test`) | ตอบ ping ที่ 19998 · เพิ่มเครื่อง 19991 (`host.docker.internal`) → test ok · `/n/devbox/api/v1/system` มาจากเครื่องนั้น · `down -v` แล้ว | ✅ **PASS** | AI / 2027-01-01 |
+| 3 | container ถึง tailnet ผ่าน Tailscale ของเครื่องแม่ | ping IP 100.x ของเครื่องใน tailnet ได้ · ชื่อ MagicDNS สั้น (`downloader`) resolve ได้ | ✅ **PASS** | AI / 2027-01-01 · image `hub-test` |
+| 4 | **ด้วยมือ** · `up -d` · เพิ่ม saltbox (`http://saltbox-1:19999` หรือ IP 100.x + key admin) | การ์ด saltbox online · เปิดหน้าเครื่องนั้นได้ · ภาพหน้าต่างขึ้นถ้ามี — อ่านอย่างเดียว **ห้าม stop งานจริง** | ⬜ | |
+| 5 | **ด้วยมือ** · `RB_HUB_BIND=<tailscale ip>` หรือ `tailscale serve --bg --https=8443 19998` แล้วเปิดจากเครื่องอื่นใน tailnet | หน้าศูนย์กลางเปิดได้ · ล็อกอินครั้งเดียวเปิดทุกเครื่องได้ | ⬜ | |
+
 ### V-102 · หน้าต่าง: Preferences → Machines บอกสภาพแต่ละเครื่องและยอดรวม (H8)
 
 marker: `machinesTotal` · `machinesEvery` · `machineState` / `machineFailed` / `machineNext` ใน `preferences_dialog.cpp`

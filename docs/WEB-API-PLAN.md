@@ -1075,6 +1075,10 @@ browser ──► https://<t14>.<tailnet>.ts.net  (ศูนย์กลาง: 
 - H6 เครื่องลูกส่งประวัติขึ้นศูนย์กลาง — ทำเมื่อผู้ใช้ขอ
 
 ### เปิดให้ browser เข้าศูนย์กลาง
+- **compose ของศูนย์กลาง — ทำแล้ว 2027-01-01 (V-103):** `docker/compose.hub.yaml` = image เว็บอย่างเดียว service เดียว
+  ไม่มี rclone.conf ไม่ส่งไฟล์เอง · ใช้ Tailscale ของเครื่องแม่ (ผู้ใช้ 2027-01-01: "ไม่จำเป็นต้องมี tailscale เพราะเราใช้แบบนั้นอยู่แล้ว")
+  — container ถึงเครื่องใน tailnet และชื่อ MagicDNS ผ่านเครื่องแม่ได้เลย (ลองแล้ว) · พอร์ต `${RB_HUB_BIND:-127.0.0.1}:19998`
+  · tag เริ่มต้น `dev` จนกว่าจะมี release ที่มีแท็บ Machines · ทางเดิม (โปรแกรมบน Windows เป็นศูนย์กลาง) ยังใช้ได้เหมือนเดิม
 - ใน tailnet: `tailscale serve --bg 19999` บนเครื่อง Windows → `https://<t14>.<tailnet>.ts.net` มี HTTPS จริงโดยไม่ต้องตั้งอะไรเพิ่ม
 - API ของเครื่อง Windows ต้องรับจาก Tailscale (หรือ loopback ถ้าใช้ `tailscale serve`) — ไม่เปิดสู่อินเทอร์เน็ต
 - เครื่องลูกเปิดพอร์ต 19999 ให้ tailnet เห็น (saltbox: compose ใช้ `RB_BIND` เป็น IP ของ Tailscale หรือ `0.0.0.0` หลัง firewall)

@@ -1,0 +1,57 @@
+# The hub: one address for every machine's Rclone Browser, on a Tailscale
+# network this machine is already part of.
+#
+#   docker compose -f docker/compose.hub.yaml up -d
+#   docker logs rclonebrowser-hub               # the hub's token
+#
+#   on this machine   http://localhost:19998
+#
+# Then, on the page: Machines -> add each machine by its tailnet address
+# (http://saltbox:19999, or its 100.x address) and an admin key made on that
+# machine's own page. Every machine keeps running its own tasks; the hub only
+# passes the pages through and shows them side by side.
+#
+# The container reaches the other machines through this machine's own
+# Tailscale: nothing to set up in here. To open the hub from the tailnet,
+# either
+#
+#   RB_HUB_BIND=<tailscale ip -4 of this machine>   http://<this machine>:19998
+#   tailscale serve --bg --https=8443 19998         https://<this machine>.<tailnet>.ts.net:8443
+#
+# the second with a real certificate and the port still on loopback.
+#
+# Its own name, port and volume, like compose.dev.yaml, so it runs beside a
+# real installation (compose.yaml or compose.lite.yaml) on the same machine
+# without either noticing the other -- and that machine is added to the hub
+# like any other. Its settings in docker/.env are named RB_HUB_*.
+#
+# The machines it points at need their page reachable from the tailnet: on
+# each, RB_BIND in its own docker/.env set to that machine's Tailscale
+# address, or the program outside Docker listening there.
+
+name: rclonebrowser-hub
+
+services:
+  rclonebrowser-hub:
+    # The hub needs a build with the Machines tab: "dev" until a release has it.
+    image: ${RB_IMAGE:-ghcr.io/totza2010/rclonebrowser}:${RB_HUB_TAG:-dev}-web
+    container_name: rclonebrowser-hub
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Asia/Bangkok}
+    ports:
+      # Loopback unless RB_HUB_BIND says otherwise (this machine's Tailscale
+      # address -- not 0.0.0.0, which is every network it is on).
+      - "${RB_HUB_BIND:-127.0.0.1}:${RB_HUB_WEB_PORT:-19998}:19999"
+    volumes:
+      # The hub's own settings: its sign-in, keys and the list of machines
+      # (with each one's key). No rclone.conf and no /media: it transfers
+      # nothing itself. To have it do so as well, mount them as
+      # compose.lite.yaml does.
+      - rclonebrowser-hub-config:/config
+    stop_grace_period: 20s
+    restart: ${RB_RESTART:-unless-stopped}
+
+volumes:
+  rclonebrowser-hub-config:

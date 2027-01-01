@@ -94,6 +94,39 @@ Everything else is the same as `RB_MODE=web` on the other image: the same
 `RB_LOCAL_ROOTS`, `/rclone-config`, `RB_RCLONE_REPO`/`RB_RCLONE_VERSION` and
 `/opt/rclone`. Built from the same Dockerfile: `docker build --target web`.
 
+## The hub: every machine from one address
+
+When Rclone Browser runs on several machines on one Tailscale network,
+`compose.hub.yaml` puts them behind one page. Sign in there once and the
+**Machines** tab shows each machine as a card (its window's picture, what it
+is moving, its last failed run, its next scheduled one); open a card and it is
+that machine's own page, passed through. Every machine keeps running its own
+tasks with its own rclone.conf -- the hub moves nothing itself, and when it is
+down each machine is still reachable at its own address.
+
+```bash
+docker compose -f docker/compose.hub.yaml up -d
+docker logs rclonebrowser-hub             # the hub page's token
+```
+
+- **Tailscale is this machine's.** The container reaches the other machines
+  through the host's Tailscale, MagicDNS names included; nothing is set up
+  inside it.
+- **Opening it from the tailnet:** `RB_HUB_BIND` set to this machine's
+  Tailscale address (`tailscale ip -4`) publishes `http://<this machine>:19998`
+  there; or leave it on loopback and `tailscale serve --bg --https=8443 19998`
+  for HTTPS with a real certificate.
+- **Adding a machine:** on that machine's page make an API key with the admin
+  role; on the hub, Machines -> add its tailnet address
+  (`http://saltbox:19999`) and the key. That machine's page has to be reachable
+  from the tailnet: `RB_BIND` in its own `docker/.env` set to its Tailscale
+  address.
+- **Beside a real installation.** Its own project name, port and volume, and
+  settings named `RB_HUB_*`, so it can run on a machine that also runs
+  `compose.yaml` -- and that machine is added to the hub like any other.
+- **Which image:** the hub needs a build with the Machines tab, so the default
+  tag is `dev` (`RB_HUB_TAG`) until a release has it.
+
 ## Which rclone, and which tag
 
 Two variants, differing only in the rclone inside.
