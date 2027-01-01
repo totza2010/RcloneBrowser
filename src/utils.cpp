@@ -379,6 +379,38 @@ void UseRcCredentials(QProcess *process, const QString &user,
   process->setProcessEnvironment(env);
 }
 
+bool IsSecretEnvironmentName(const QString &name) {
+  const QString upper = name.toUpper();
+  if (upper.startsWith(QLatin1String("RCLONE_CONFIG_")) ||
+      upper.startsWith(QLatin1String("RCLONE_RC_"))) {
+    return true;
+  }
+  const QStringList parts = upper.split(QLatin1Char('_'), Qt::SkipEmptyParts);
+  for (const QString &part : parts) {
+    if (part.startsWith(QLatin1String("PASS")) ||
+        part.endsWith(QLatin1String("PASSWORD")) ||
+        part.endsWith(QLatin1String("PASSWD")) ||
+        part.endsWith(QLatin1String("TOKEN")) ||
+        part.endsWith(QLatin1String("SECRET")) ||
+        part.endsWith(QLatin1String("KEY")) ||
+        part.startsWith(QLatin1String("CREDENTIAL"))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+QProcessEnvironment UserProgramEnvironment() {
+  QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+  const QStringList names = env.keys();
+  for (const QString &name : names) {
+    if (IsSecretEnvironmentName(name)) {
+      env.remove(name);
+    }
+  }
+  return env;
+}
+
 // TEST: (V-03) ใส่ "--drive-token=SECRET123" ในช่อง rclone options ของ transfer
 // dialog -> hover ปุ่ม output และกด copy ต้องเห็น "--drive-token=***" ทั้งสองทาง
 QStringList RedactArgs(const QStringList &args) {

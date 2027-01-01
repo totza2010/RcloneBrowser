@@ -414,6 +414,9 @@ void RunningJob::startMountScript() {
   // login so it can talk to this mount, and there is nothing to give it
   // before rclone says which port it is on.
   mScriptProcess = new QProcess(this);
+  // SECURITY: handed the remote-control login below and nothing else secret
+  // -- not RCLONE_CONFIG_PASS, not the passwords a container is started with.
+  mScriptProcess->setProcessEnvironment(UserProgramEnvironment());
   mScriptProcess->setProcessChannelMode(QProcess::MergedChannels);
   mScriptReport = ScriptReport();
   mScriptReport.started = true;

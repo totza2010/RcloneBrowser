@@ -22,6 +22,7 @@
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QDir>
+#include <QScopeGuard>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -4008,10 +4009,12 @@ private slots:
     const QString root = givenFolder(&given);
 #if defined(Q_OS_WIN)
     const QString script = root + QStringLiteral("/after.cmd");
-    const QByteArray text = "@echo off\r\necho mounted on %5\r\necho login %3 %4\r\nexit /b 3\r\n";
+    const QByteArray text = "@echo off\r\necho mounted on %5\r\necho login %3 %4\r\n"
+                            "echo secret [%RCLONE_CONFIG_PASS%][%RB_STREAM_PASSWORD%]\r\nexit /b 3\r\n";
 #else
     const QString script = root + QStringLiteral("/after.sh");
-    const QByteArray text = "#!/bin/sh\necho \"mounted on $5\"\necho \"login $3 $4\"\nexit 3\n";
+    const QByteArray text = "#!/bin/sh\necho \"mounted on $5\"\necho \"login $3 $4\"\n"
+                            "echo \"secret [$RCLONE_CONFIG_PASS][$RB_STREAM_PASSWORD]\"\nexit 3\n";
 #endif
     QFile file(script);
     QVERIFY(file.open(QIODevice::WriteOnly));
@@ -4053,7 +4056,7 @@ private slots:
         }(),
         10000);
     const QJsonArray output = reported.value(QStringLiteral("output")).toArray();
-    QVERIFY2(output.size() >= 2, qPrintable(QJsonDocument(reported).toJson()));
+    QVERIFY2(output.size() >= 3, qPrintable(QJsonDocument(reported).toJson()));
     QCOMPARE(output.at(0).toString(), QStringLiteral("mounted on X:"));
     // Handed the remote-control login, which never comes back out.
     QCOMPARE(output.at(1).toString(), QStringLiteral("login *** ***"));
@@ -4120,6 +4123,13 @@ private slots:
     QTemporaryDir given;
     QTemporaryDir other;
     const QString root = givenFolder(&given);
+    // In a container both come with docker/.env, and the script needs neither.
+    qputenv("RCLONE_CONFIG_PASS", "conf-secret");
+    qputenv("RB_STREAM_PASSWORD", "window-secret");
+    const auto forget = qScopeGuard([]() {
+      qunsetenv("RCLONE_CONFIG_PASS");
+      qunsetenv("RB_STREAM_PASSWORD");
+    });
 
     // Where a chooser starts: the roots.
     const QByteArray top = ask("GET", "/api/v1/local/ls", mToken);
@@ -4153,6 +4163,8 @@ private slots:
     // Like everything else, not without a secret.
     QCOMPARE(statusOf(ask("GET", "/api/v1/local/ls", QByteArray())), 401);
     qunsetenv("RB_LOCAL_ROOTS");
+    // And not this program's own secrets.
+    QCOMPARE(output.at(2).toString(), QStringLiteral("secret [][]"));
   }
 
   // An upload is a transfer from then on, and a folder lands under its own

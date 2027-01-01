@@ -178,6 +178,65 @@ private slots:
                           QStringLiteral("gdrive:films"),
                           QStringLiteral("--verbose")}));
   }
+
+  // What a program of the user's own is not handed. In a container the whole
+  // of docker/.env is this program's environment, so a script saw the
+  // rclone.conf password and the streamed window's password.
+  void secretNamesAreKnown_data() {
+    QTest::addColumn<QString>("name");
+    QTest::addColumn<bool>("secret");
+    QTest::newRow("config password") << "RCLONE_CONFIG_PASS" << true;
+    QTest::newRow("remote from env") << "RCLONE_CONFIG_GDRIVE_TOKEN" << true;
+    QTest::newRow("remote type") << "RCLONE_CONFIG_GDRIVE_TYPE" << true;
+    QTest::newRow("rc login") << "RCLONE_RC_PASS" << true;
+    QTest::newRow("selkies password") << "PASSWORD" << true;
+    QTest::newRow("our stream password") << "RB_STREAM_PASSWORD" << true;
+    QTest::newRow("password file") << "SELKIES_BASIC_AUTH_PASSWORD_FILE" << true;
+    QTest::newRow("token") << "GITHUB_TOKEN" << true;
+    QTest::newRow("secret") << "AWS_SECRET_ACCESS_KEY" << true;
+    QTest::newRow("access key") << "AWS_ACCESS_KEY_ID" << true;
+    QTest::newRow("api key") << "OPENAI_APIKEY" << true;
+    QTest::newRow("lower case") << "my_password" << true;
+    QTest::newRow("credentials") << "GOOGLE_APPLICATION_CREDENTIALS" << true;
+    QTest::newRow("passwd") << "DB_PASSWD" << true;
+    QTest::newRow("path") << "PATH" << false;
+    QTest::newRow("conf path") << "RCLONE_CONFIG" << false;
+    QTest::newRow("home") << "HOME" << false;
+    QTest::newRow("x authority") << "XAUTHORITY" << false;
+    QTest::newRow("ssh agent") << "SSH_AUTH_SOCK" << false;
+    QTest::newRow("display") << "DISPLAY" << false;
+    QTest::newRow("our mode") << "RB_MODE" << false;
+    QTest::newRow("local roots") << "RB_LOCAL_ROOTS" << false;
+    QTest::newRow("stream user") << "RB_STREAM_USER" << false;
+    QTest::newRow("windows root") << "SystemRoot" << false;
+    QTest::newRow("time zone") << "TZ" << false;
+  }
+
+  void secretNamesAreKnown() {
+    QFETCH(QString, name);
+    QFETCH(bool, secret);
+    QCOMPARE(IsSecretEnvironmentName(name), secret);
+  }
+
+  void aUserProgramIsNotHandedTheSecrets() {
+    qputenv("RCLONE_CONFIG_PASS", "conf-secret");
+    qputenv("RB_STREAM_PASSWORD", "stream-secret");
+    qputenv("RB_TEST_PLAIN_SETTING", "kept");
+    const QProcessEnvironment env = UserProgramEnvironment();
+    qunsetenv("RCLONE_CONFIG_PASS");
+    qunsetenv("RB_STREAM_PASSWORD");
+    qunsetenv("RB_TEST_PLAIN_SETTING");
+
+    QVERIFY(!env.contains(QStringLiteral("RCLONE_CONFIG_PASS")));
+    QVERIFY(!env.contains(QStringLiteral("RB_STREAM_PASSWORD")));
+    QCOMPARE(env.value(QStringLiteral("RB_TEST_PLAIN_SETTING")),
+             QStringLiteral("kept"));
+    // Still enough to start a program with.
+    QVERIFY(env.contains(QStringLiteral("PATH")));
+    for (const QString &name : env.keys()) {
+      QVERIFY2(!IsSecretEnvironmentName(name), qPrintable(name));
+    }
+  }
 };
 
 QTEST_MAIN(TestUtils)

@@ -113,6 +113,8 @@ bool ScriptRunner::run(Reason reason, bool waitForIt) {
   }
 
   auto *process = new QProcess(this);
+  // SECURITY: the user's own program, so none of this program's secrets.
+  process->setProcessEnvironment(UserProgramEnvironment());
   QObject::connect(
       process,
       static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(

@@ -904,7 +904,14 @@ selkies ไม่มีหน้าล็อกอินและรุ่นน
 
 **ที่ควรทำ/ตรวจก่อน** (เพิ่มเข้าลำดับ ไม่ต้องรอแผนใหญ่)
 1. **rebuild อิมเมจ** ให้ได้ rclone 1.76.1 → การอัปโหลดต่อของ teldrive ทำงาน · VERIFY: หยุดงานกลางไฟล์ใหญ่ แล้วรันใหม่ log ต้องมี `Resuming TelDrive upload`
-2. **ตรวจ: script ได้รหัสลับไปด้วย** — `ScriptRunner` เริ่ม process ด้วย environment ของระบบทั้งชุด (`src/script_runner.cpp:115-138`)
+2. ~~**ตรวจ: script ได้รหัสลับไปด้วย**~~ — **แก้แล้ว 2027-01-01** (V-100): `UserProgramEnvironment()` ใน `utils.cpp`
+   = environment ของโปรแกรมลบตัวแปรที่ชื่อบอกว่าเป็นความลับ (`IsSecretEnvironmentName`: ส่วนของชื่อที่คั่นด้วย `_` เป็น PASS…/…PASSWORD/…PASSWD/
+   …TOKEN/…SECRET/…KEY/CREDENTIAL… หรือขึ้นต้นด้วย `RCLONE_CONFIG_` / `RCLONE_RC_` · `RCLONE_CONFIG` ที่เป็น path ของ conf ยังอยู่)
+   ใช้กับโปรแกรมของผู้ใช้ทั้งสามแบบ: script ตามเหตุการณ์ (`ScriptRunner`) · script หลัง mount (`RunningJob::startMountScript` — ยังได้
+   login ของ rc เป็นอาร์กิวเมนต์เหมือนเดิม) · โปรแกรมเล่น stream (`MainWindow::addStream`) · rclone เองยังได้ครบ ·
+   **ผลข้างเคียงที่รับไว้**: script ที่เรียก rclone กับ rclone.conf ที่เข้ารหัสต้องหารหัสเอง (ไม่ได้จากเราอีกแล้ว) ·
+   test: `test_utils` (ชื่อไหนลับ) · `test_script_runner` `aScriptIsNotHandedTheSecrets` · `test_api_server` mount script พิมพ์ `secret [][]` ·
+   ปิดการกรอง → ทั้งสามข้อ FAIL · ที่เจอตอนแรก: `ScriptRunner` เริ่ม process ด้วย environment ของระบบทั้งชุด (`src/script_runner.cpp:115-138`)
    ใน Docker ตอนนี้ compose ส่ง `docker/.env` ทั้งไฟล์เข้า container (`env_file`) script จึงเห็น `RCLONE_CONFIG_PASS`, `PASSWORD`, `RB_STREAM_PASSWORD`
    ถ้าตั้งไว้ (`RCLONE_RC_PASS` ไม่หลุด — ใส่ให้ rclone ทีละ process ที่ `src/utils.cpp:378`) → ให้ script ได้ environment ที่ตัดตัวลับออก · test: script พิมพ์ env แล้วต้องไม่มีชื่อเหล่านี้
 3. **sync ใหม่ตั้ง `--max-delete` ไว้ก่อน** (เลือกได้ ปิดได้) — กันกรณี `/mnt/local` ไม่ได้ mount แล้ว sync ลบปลายทางหมด

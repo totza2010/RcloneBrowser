@@ -223,6 +223,56 @@ private slots:
     QVERIFY(ended.wait(15000));
   }
 
+  // The point of it all: a real script, run as a transfer starts, writes down
+  // what it was given. The rclone.conf password and the streamed window's
+  // password are in this program's environment (a container is started with
+  // the whole of docker/.env) and must not be in the script's.
+  void aScriptIsNotHandedTheSecrets() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString seen = dir.filePath(QStringLiteral("seen.txt"));
+#if defined(Q_OS_WIN)
+    const QString script = dir.filePath(QStringLiteral("dump.cmd"));
+    const QByteArray text = "@echo off\r\nset > \"%~dp0seen.txt\"\r\n";
+#else
+    const QString script = dir.filePath(QStringLiteral("dump.sh"));
+    const QByteArray text = "#!/bin/sh\nenv > \"$(dirname \"$0\")/seen.txt\"\n";
+#endif
+    QFile file(script);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(text);
+    file.close();
+    file.setPermissions(file.permissions() | QFileDevice::ExeOwner |
+                        QFileDevice::ExeUser);
+
+    qputenv("RCLONE_CONFIG_PASS", "conf-secret-1");
+    qputenv("PASSWORD", "window-secret-2");
+    qputenv("RB_STREAM_PASSWORD", "window-secret-3");
+    qputenv("RB_TEST_PLAIN_SETTING", "plain-4");
+
+    configure(QStringLiteral("Settings/jobStartScriptRun"),
+              QStringLiteral("Settings/transferOnScript"), true,
+              QStringLiteral("\"%1\"").arg(script));
+    QSignalSpy ended(&ScriptRunner::instance(), &ScriptRunner::ended);
+    const bool ran = ScriptRunner::instance().run(Reason::TransferStarted);
+
+    qunsetenv("RCLONE_CONFIG_PASS");
+    qunsetenv("PASSWORD");
+    qunsetenv("RB_STREAM_PASSWORD");
+    qunsetenv("RB_TEST_PLAIN_SETTING");
+
+    QVERIFY2(ran, qPrintable(script));
+    QVERIFY2(ended.wait(15000), "the script never reported finishing");
+
+    QFile got(seen);
+    QVERIFY2(got.open(QIODevice::ReadOnly), "the script wrote nothing down");
+    const QByteArray what = got.readAll();
+    QVERIFY2(what.contains("RB_TEST_PLAIN_SETTING=plain-4"), what.constData());
+    QVERIFY2(!what.contains("conf-secret-1"), "RCLONE_CONFIG_PASS reached the script");
+    QVERIFY2(!what.contains("window-secret-2"), "PASSWORD reached the script");
+    QVERIFY2(!what.contains("window-secret-3"), "RB_STREAM_PASSWORD reached the script");
+  }
+
   void everyReasonHasANameForTheLog() {
     QSet<QString> seen;
     for (Reason reason :

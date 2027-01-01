@@ -4953,6 +4953,8 @@ void MainWindow::addStream(const QString &remote, const QString &stream,
   QString streamCmd = streamPrefsList.takeAt(0);
   QStringList streamArgs = streamPrefsList;
 
+  // SECURITY: the player is the user's program; it needs none of the secrets.
+  player->setProcessEnvironment(UserProgramEnvironment());
   player->start(streamCmd, streamArgs, QProcess::ReadOnly);
 
   UseRclonePassword(rclone);

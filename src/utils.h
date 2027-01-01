@@ -9,6 +9,7 @@
 // link rbcore without that header.
 
 #include <QDir>
+#include <QProcessEnvironment>
 #include <QSettings>
 #include <QString>
 #include <QStringList>
@@ -70,6 +71,21 @@ QString GenerateRcCredential(int length);
 // Call after UseRclonePassword(), which replaces the whole environment.
 void UseRcCredentials(QProcess *process, const QString &user,
                       const QString &pass);
+
+// Whether an environment variable's name says it holds a secret: a part of
+// the name (split at '_') that is a password, token, secret, key or
+// credential, or anything rclone reads as configuration or a remote-control
+// login (RCLONE_CONFIG_*, RCLONE_RC_*). RCLONE_CONFIG itself, the path of
+// rclone.conf, is not one.
+bool IsSecretEnvironmentName(const QString &name);
+
+// The environment for a program of the user's own -- the scripts run at a
+// transfer's start and end, after a mount, and the stream player: this
+// program's environment without the secrets in it. In a container that
+// environment is the whole of docker/.env, RCLONE_CONFIG_PASS and the
+// streamed window's password included, and a script has no need of them;
+// rclone itself still gets them. See docs/WEB-API-PLAN.md.
+QProcessEnvironment UserProgramEnvironment();
 
 QDir GetConfigDir(void);
 

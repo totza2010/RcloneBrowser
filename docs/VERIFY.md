@@ -2242,6 +2242,22 @@ marker: `ProcessFor` ใน `rclone_config.cpp`
 | 1 | test: กล่องรีโหมดใหม่ · Save · Cancel ทันที · กล่องหาย | หน้าต่างยังอยู่ (ก่อนแก้: crash) | ✅ **PASS** | AI / 2026-10-20 · `test_window` · ไม่มีตัวแก้ → exit 139 · มี → ผ่าน |
 | 2 | หน้าต่าง · New remote… · กรอก · Save แล้วกด Cancel เร็วๆ | หน้าต่างไม่ปิดตัวเอง | ⬜ | |
 
+### V-100 · script และโปรแกรมเล่นไม่ได้รหัสลับของโปรแกรมไป
+
+marker: `UserProgramEnvironment` · `IsSecretEnvironmentName` ใน `utils.cpp` · ใช้ใน `script_runner.cpp` · `running_job.cpp` (`startMountScript`) · `main_window.cpp` (`addStream`)
+
+ใน container ทั้งไฟล์ `docker/.env` เป็น environment ของโปรแกรม (`env_file`) script ที่ผู้ใช้ตั้งไว้จึงเคยเห็น `RCLONE_CONFIG_PASS`,
+`PASSWORD` (รหัสหน้าจอ selkies), `RB_STREAM_PASSWORD` · ตอนนี้ script ตามเหตุการณ์ script หลัง mount และโปรแกรมเล่น stream
+ได้ environment ที่ตัดตัวแปรลับออก · rclone ยังได้ครบ
+
+| # | ทำอะไร | ต้องได้อะไร | ผล | ผู้ทดสอบ / วันที่ |
+|---|---|---|---|---|
+| 1 | ctest `test_utils` | ชื่อลับ 14 แบบถูกจับ · `PATH` `RCLONE_CONFIG` `XAUTHORITY` `SSH_AUTH_SOCK` `RB_MODE` `RB_STREAM_USER` ฯลฯ ไม่ถูกตัด | ✅ **PASS** | AI / 2027-01-01 · 52/52 |
+| 2 | ctest `test_script_runner` `aScriptIsNotHandedTheSecrets` | script จริงเขียน env ลงไฟล์: มีตัวแปรธรรมดา ไม่มีค่าของ `RCLONE_CONFIG_PASS` `PASSWORD` `RB_STREAM_PASSWORD` | ✅ **PASS** | AI / 2027-01-01 · ปิดการกรอง → FAIL · Linux Qt 6.4 ทั้งสาม test 3/3 |
+| 3 | ctest `test_api_server` `aMountsScriptIsRunByTheCoreAndShown` | script หลัง mount พิมพ์ `secret [][]` (ทั้งสองตัวว่าง) | ✅ **PASS** | AI / 2027-01-01 · 115/115 · ปิดการกรอง → `secret [conf-secret][window-secret]` |
+| 4 | **ด้วยมือ** · container ที่ตั้ง `RB_STREAM_PASSWORD` (หรือ `RCLONE_CONFIG_PASS`) ใน `docker/.env` · ตั้ง script ตอน transfer เริ่มเป็น `/config/env.sh` ที่ทำ `env > /config/env.txt` แล้วรัน transfer เล็กๆ | `/config/env.txt` ไม่มีค่ารหัสเหล่านั้น แต่มี `RB_MODE` `PATH` | ⬜ | |
+| 5 | **ด้วยมือ** · หน้าต่าง → Stream ไฟล์วิดีโอ | โปรแกรมเล่น (mpv/vlc) ยังเปิดและเล่นได้ตามเดิม | ⬜ | |
+
 ### V-99 · ศูนย์กลาง: หน้าแรกเป็นการ์ดเครื่องพร้อมภาพหน้าต่าง (H5)
 
 marker: `GET /api/v1/screen` · `ApiServer::setScreenGrab` · `MainWindow` (grab) · `fillMachineShots` · `machine-card` ใน `app.js`
