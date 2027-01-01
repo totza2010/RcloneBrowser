@@ -12,6 +12,13 @@ export XDG_CONFIG_HOME=/config
 export XDG_DATA_HOME=/config
 export TERMINAL=xterm
 
+if [ "${RB_MODE:-both}" = "web" ]; then
+    # The web page only: the supervisor already runs the program as a daemon
+    # (svc-rclonebrowser), and a second copy here would only be refused --
+    # with a box saying so on the desktop selkies still streams.
+    exit 0
+fi
+
 if [ "${RB_MODE:-both}" = "desktop" ]; then
     # The window only. Said through the environment, which wins over whatever
     # the stored settings say.

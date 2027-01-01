@@ -1,5 +1,6 @@
 #include "api_server.h"
 #include "api_auth.h"
+#include "hub_nodes.h"
 #include "api_routes.h"
 #include "app_core.h"
 #include "directory_listing.h"
@@ -39,6 +40,9 @@
 #include <QMimeDatabase>
 #include <QRegularExpression>
 #include <QHostAddress>
+#if QT_CONFIG(ssl)
+#include <QSslSocket>
+#endif
 #include <QSharedPointer>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -151,6 +155,7 @@ QString flagsProblem(const QString &extra) {
 }
 
 qint64 gStreamIdleOverrideMs = -1;
+ApiServer::ScreenGrab gScreenGrab;
 
 QJsonObject describe(const RunningJob &job) {
   return JobJson::Write(job, int(ApiServer::streamIdleLimitMs() / 1000));
@@ -384,6 +389,16 @@ QStringList segmentsOf(const QString &path) {
   return path.mid(prefix.size()).split(QLatin1Char('/'), Qt::SkipEmptyParts);
 }
 
+// /n/<id>/api/v1/auth, login and logout: signing in to the hub from the page
+// of a machine it hands on. Answered as /api/v1/... here; empty for anything
+// else, which is the machine's. See ApiServer::relayToNode().
+QString hubSignInPath(const QString &path) {
+  static const QRegularExpression signIn(
+      QStringLiteral("^/n/[a-z0-9][a-z0-9-]{0,31}(/api/v1/(auth|login|logout))$"));
+  const QRegularExpressionMatch match = signIn.match(path);
+  return match.hasMatch() ? match.captured(1) : QString();
+}
+
 QByteArray startedJob(const QString &requestId, const QString &how) {
   QJsonObject object;
   object.insert(QStringLiteral("requestId"), requestId);
@@ -468,6 +483,10 @@ qint64 ApiServer::streamIdleLimitMs() {
 }
 
 void ApiServer::setStreamIdleLimitMs(qint64 ms) { gStreamIdleOverrideMs = ms; }
+
+void ApiServer::setScreenGrab(ScreenGrab grab) { gScreenGrab = std::move(grab); }
+
+QByteArray ApiServer::grabScreen() { return gScreenGrab ? gScreenGrab() : QByteArray(); }
 
 void ApiServer::watchStream(const QString &requestId) {
   StreamUse use;
@@ -1701,6 +1720,369 @@ void ApiServer::relayStream(QTcpSocket *client, const HttpRequest &request) {
   upstream->connectToHost(QHostAddress::LocalHost, serving->streamPort());
 }
 
+// ---- a hub: other machines under /n/<id>/ ------------------------------------
+//
+// See relayToNode() in api_server.h and hub_nodes.h.
+
+void ApiServer::relayToNode(QTcpSocket *client, const HttpRequest &head,
+                            const QByteArray &firstBytes) {
+  const auto refuse = [client](int status, const QByteArray &body,
+                               const QHash<QString, QString> &extra = {}) {
+    client->write(FormatHttpResponse(status, body, "application/json", extra));
+    client->flush();
+    client->disconnectFromHost();
+  };
+
+  // /n/<id>/<rest>: the id, and the rest as the machine itself would see it.
+  const QString after = head.path.mid(3);
+  const QString id = after.section(QLatin1Char('/'), 0, 0);
+  if (!after.contains(QLatin1Char('/'))) {
+    // The page works out where it is served from by its own address, which
+    // has to end in "/" for that to come out right.
+    QHash<QString, QString> extra;
+    extra.insert(QStringLiteral("Location"),
+                 QStringLiteral("/n/%1/").arg(id) +
+                     (head.query.isEmpty() ? QString() : QLatin1Char('?') + head.query));
+    refuse(301, QByteArray(), extra);
+    return;
+  }
+  QString rest = after.mid(id.size());
+
+  // Its window (selkies), under /desktop/: a second address, and no key --
+  // the key opens the API, not the window. See H4 in docs/WEB-API-PLAN.md.
+  const bool desktop = rest == QLatin1String("/desktop") ||
+                       rest.startsWith(QLatin1String("/desktop/"));
+  if (rest == QLatin1String("/desktop")) {
+    QHash<QString, QString> extra;
+    extra.insert(QStringLiteral("Location"),
+                 QStringLiteral("/n/%1/desktop/").arg(id) +
+                     (head.query.isEmpty() ? QString() : QLatin1Char('?') + head.query));
+    refuse(301, QByteArray(), extra);
+    return;
+  }
+
+  QString host;
+  quint16 port = 0;
+  bool tls = false;
+  QString key;
+  QString name = id;
+  if (id == QLatin1String(HubNodes::kLocal)) {
+    // This machine, the same way as the others, so the page need not know.
+    const QHostAddress bound = mServer != nullptr ? mServer->serverAddress()
+                                                  : QHostAddress();
+    host = (bound.isNull() || bound == QHostAddress::Any ||
+            bound == QHostAddress::AnyIPv4 || bound == QHostAddress::AnyIPv6)
+               ? QStringLiteral("127.0.0.1")
+               : bound.toString();
+    port = this->port();
+    key = token();
+  } else {
+    HubNodes::Node node;
+    if (!HubNodes::IsFitId(id) || !HubNodes::Find(id, &node)) {
+      refuse(404, problem(QStringLiteral("there is no such machine")));
+      return;
+    }
+    const QUrl target = desktop ? node.desktop : node.url;
+    if (target.isEmpty()) {
+      refuse(404, problem(QStringLiteral("no desktop address is set for %1").arg(node.name)));
+      return;
+    }
+    tls = target.scheme() == QLatin1String("https");
+    host = target.host();
+    port = quint16(target.port(tls ? 443 : 80));
+    key = desktop ? QString() : node.key;
+    name = node.name;
+  }
+  if (desktop && id == QLatin1String(HubNodes::kLocal)) {
+    refuse(404, problem(QStringLiteral("this machine has no window to hand on")));
+    return;
+  }
+
+  // The door. The page and a stream's address go through as they would on
+  // the machine itself -- markup that says nothing, and a path that is its
+  // own permission -- and so do the API's open routes. Everything else of
+  // the API needs somebody signed in here who could do anything here: the
+  // key it is about to be given can do anything there.
+  static const QStringList open = {QStringLiteral("/api/v1/ping"),
+                                   QStringLiteral("/api/v1/openapi.json"),
+                                   QStringLiteral("/api/v1/languages")};
+  // The window is another matter: a page and a websocket the browser opens
+  // itself, with no header of ours on them, that show and drive the whole
+  // machine. Only a browser holding a pass -- given by POST
+  // /api/v1/nodes/{id}/desktop to an administrator, as an HttpOnly cookie --
+  // or an administrator's own header gets through.
+  QString cookies = head.header(QStringLiteral("cookie"));
+  if (desktop) {
+    QString pass;
+    QStringList kept;
+    for (const QString &part : cookies.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+      const QString trimmed = part.trimmed();
+      if (trimmed.startsWith(QLatin1String(HubNodes::kDesktopCookie) + QLatin1Char('='))) {
+        pass = trimmed.mid(int(qstrlen(HubNodes::kDesktopCookie)) + 1);
+      } else {
+        kept.append(trimmed);
+      }
+    }
+    cookies = kept.join(QStringLiteral("; ")); // ours is not the window's
+    const Caller caller = callerOf(head);
+    if (!HubNodes::AcceptsDesktopPass(pass) &&
+        !(caller.known && caller.scope >= int(ApiAuth::Scope::Admin))) {
+      qCDebug(rbApp) << "hub: refused the window of" << id << "to a browser with no pass";
+      client->write(FormatHttpResponse(
+          401,
+          QByteArrayLiteral("<!doctype html><meta charset=utf-8><title>Rclone Browser</title>"
+                            "<p>This machine's desktop opens from the hub's Machines tab, "
+                            "with its Desktop button.</p>"),
+          "text/html; charset=utf-8"));
+      client->flush();
+      client->disconnectFromHost();
+      return;
+    }
+  }
+  if (!desktop && rest.startsWith(QLatin1String("/api/")) && !open.contains(rest)) {
+    const Caller caller = callerOf(head);
+    if (!caller.known) {
+      qCDebug(rbApp) << "hub: refused a request for" << id
+                     << "from somebody not signed in";
+      refuse(401, problem(QStringLiteral("a token or a session is required")));
+      return;
+    }
+    if (caller.scope < int(ApiAuth::Scope::Admin)) {
+      QJsonObject object;
+      object.insert(QStringLiteral("error"),
+                    QStringLiteral("another machine is reached only by an "
+                                   "administrator of this one"));
+      object.insert(QStringLiteral("code"), QStringLiteral("insufficient_scope"));
+      object.insert(QStringLiteral("needs"), QStringLiteral("admin"));
+      refuse(403, toJson(object));
+      return;
+    }
+  }
+
+  // The request, written again for the machine: its own path, its own key,
+  // and nothing of this hub's secrets. One request to a connection, as with
+  // a stream: working out where one answer ends in bytes only passed along
+  // is not worth the connection it saves.
+  static const QStringList dropped = {
+      QStringLiteral("host"),       QStringLiteral("authorization"),
+      QStringLiteral("cookie"),     QStringLiteral("connection"),
+      QStringLiteral("keep-alive"), QStringLiteral("proxy-authorization"),
+      QStringLiteral("proxy-connection"), QStringLiteral("upgrade"),
+      QStringLiteral("x-forwarded-prefix")};
+  // A websocket, for the window: asked for as it was, and passed through as
+  // a pipe once the other side says 101.
+  const bool upgrade =
+      desktop && head.header(QStringLiteral("upgrade")).compare(
+                     QLatin1String("websocket"), Qt::CaseInsensitive) == 0;
+  if (desktop) {
+    rest = rest.mid(8); // "/desktop"
+  }
+  QByteArray out = head.method.toUtf8() + ' ' +
+                   QUrl::toPercentEncoding(rest, "/");
+  if (!head.query.isEmpty()) {
+    out += '?' + head.query.toUtf8();
+  }
+  out += " HTTP/1.1\r\nHost: " + host.toUtf8();
+  if (port != (tls ? 443 : 80)) {
+    out += ':' + QByteArray::number(port);
+  }
+  out += "\r\n";
+  for (auto it = head.headers.constBegin(); it != head.headers.constEnd(); ++it) {
+    if (!dropped.contains(it.key())) {
+      out += it.key().toUtf8() + ": " + it.value().toUtf8() + "\r\n";
+    }
+  }
+  if (desktop) {
+    // The window's own sign-in (selkies' basic auth), if it asks for one,
+    // and the cookies that are its own.
+    const QString offered = head.header(QStringLiteral("authorization"));
+    if (offered.startsWith(QLatin1String("Basic "))) {
+      out += "Authorization: " + offered.toUtf8() + "\r\n";
+    }
+    if (!cookies.isEmpty()) {
+      out += "Cookie: " + cookies.toUtf8() + "\r\n";
+    }
+  }
+  if (!key.isEmpty()) {
+    out += "Authorization: Bearer " + key.toUtf8() + "\r\n";
+  }
+  out += "X-Forwarded-Prefix: /n/" + id.toUtf8() + (desktop ? "/desktop" : "") + "\r\n";
+  out += upgrade ? QByteArray("Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+                 : QByteArray("Connection: close\r\n\r\n");
+  out += firstBytes;
+
+  // From here the connection is a pipe: read() leaves it to what is below.
+  client->setProperty("relay", true);
+
+  QTcpSocket *upstream = nullptr;
+#if QT_CONFIG(ssl)
+  if (tls) {
+    upstream = new QSslSocket(client);
+  }
+#endif
+  if (upstream == nullptr) {
+    if (tls) {
+      refuse(502, problem(QStringLiteral("this build cannot reach https addresses")));
+      return;
+    }
+    upstream = new QTcpSocket(client);
+  }
+  // Held to a megabyte each way, so a film going either way waits at its
+  // source rather than piling up here.
+  upstream->setReadBufferSize(1 << 20);
+  client->setReadBufferSize(1 << 20);
+
+  struct Pipe {
+    bool connected = false;
+    bool answered = false;
+    QByteArray answerHead; // until the end of the answer's headers has come
+  };
+  auto pipe = QSharedPointer<Pipe>::create();
+
+  const auto up = [client, upstream, pipe]() {
+    if (!pipe->connected) {
+      return;
+    }
+    while (client->bytesAvailable() > 0 && upstream->bytesToWrite() < (4 << 20)) {
+      upstream->write(client->read(64 * 1024));
+    }
+  };
+  const auto down = [client, upstream, pipe, upgrade]() {
+    while (upstream->bytesAvailable() > 0 && client->bytesToWrite() < (4 << 20)) {
+      QByteArray piece = upstream->read(64 * 1024);
+      if (!pipe->answered) {
+        // The answer's headers, told that this connection closes after it:
+        // otherwise a browser sends its next request down a connection that
+        // is about to go, and that request is lost.
+        pipe->answerHead += piece;
+        const int end = pipe->answerHead.indexOf("\r\n\r\n");
+        if (end < 0) {
+          continue;
+        }
+        pipe->answered = true;
+        if (upgrade && pipe->answerHead.startsWith("HTTP/1.1 101")) {
+          // A websocket: its headers are the handshake, passed on as they are.
+          client->write(pipe->answerHead);
+          pipe->answerHead.clear();
+          continue;
+        }
+        QList<QByteArray> lines = pipe->answerHead.left(end).split('\n');
+        QByteArray rewritten;
+        for (QByteArray line : lines) {
+          line = line.trimmed();
+          const QByteArray lower = line.toLower();
+          if (lower.startsWith("connection:") || lower.startsWith("keep-alive:")) {
+            continue;
+          }
+          rewritten += line + "\r\n";
+        }
+        rewritten += "Connection: close\r\n\r\n";
+        piece = rewritten + pipe->answerHead.mid(end + 4);
+        pipe->answerHead.clear();
+      }
+      client->write(piece);
+    }
+    if (pipe->answered && upstream->state() == QAbstractSocket::UnconnectedState &&
+        upstream->bytesAvailable() == 0) {
+      client->disconnectFromHost();
+    }
+  };
+  const auto start = [upstream, pipe, out, up]() {
+    pipe->connected = true;
+    upstream->write(out);
+    up();
+  };
+
+#if QT_CONFIG(ssl)
+  if (auto *secure = qobject_cast<QSslSocket *>(upstream)) {
+    QObject::connect(secure, &QSslSocket::encrypted, upstream, start);
+  } else
+#endif
+  {
+    QObject::connect(upstream, &QTcpSocket::connected, upstream, start);
+  }
+  QObject::connect(client, &QTcpSocket::readyRead, upstream, up);
+  QObject::connect(upstream, &QTcpSocket::bytesWritten, upstream, up);
+  QObject::connect(upstream, &QTcpSocket::readyRead, upstream, down);
+  QObject::connect(client, &QTcpSocket::bytesWritten, upstream, down);
+  QObject::connect(upstream, &QTcpSocket::disconnected, upstream, down);
+
+  const auto offline = [client, upstream, pipe, name](const QString &why) {
+    qCDebug(rbApp) << "hub:" << name << "is not answering:" << why;
+    if (!pipe->answered) {
+      QJsonObject object;
+      object.insert(QStringLiteral("error"),
+                    QStringLiteral("%1 is not answering").arg(name));
+      object.insert(QStringLiteral("code"), QStringLiteral("node_offline"));
+      object.insert(QStringLiteral("why"), why);
+      client->write(FormatHttpResponse(
+          502, QJsonDocument(object).toJson(QJsonDocument::Compact)));
+    }
+    client->disconnectFromHost();
+    upstream->abort();
+  };
+  QObject::connect(upstream, &QTcpSocket::errorOccurred, upstream,
+                   [upstream, down, offline](QAbstractSocket::SocketError error) {
+                     if (error == QAbstractSocket::RemoteHostClosedError) {
+                       down(); // the ordinary end of an answer
+                       return;
+                     }
+                     offline(upstream->errorString());
+                   });
+  // Gone before it had said what its answer is: nothing of it can be passed
+  // on, so the browser is told that much rather than left with nothing.
+  QObject::connect(upstream, &QTcpSocket::disconnected, upstream, [pipe, offline]() {
+    if (!pipe->answered) {
+      offline(QStringLiteral("it closed the connection without answering"));
+    }
+  });
+  // A machine that is asleep or off does not refuse: it says nothing. Five
+  // seconds to say anything at all, so the page shows it as off rather than
+  // waiting with it.
+  QTimer::singleShot(5000, upstream, [pipe, offline]() {
+    if (!pipe->connected) {
+      offline(QStringLiteral("no answer in five seconds"));
+    }
+  });
+
+  // The browser going first: everything from the other side is cut before
+  // the socket goes, as for a stream (relayStream() says why).
+  QObject::connect(client, &QTcpSocket::disconnected, upstream,
+                   [client, upstream]() {
+                     upstream->disconnect();
+                     QObject::disconnect(client, nullptr, upstream, nullptr);
+                     upstream->abort();
+                   });
+
+#if QT_CONFIG(ssl)
+  if (auto *secure = qobject_cast<QSslSocket *>(upstream)) {
+    secure->connectToHostEncrypted(host, port);
+    return;
+  }
+#endif
+  upstream->connectToHost(host, port);
+}
+
+void ApiServer::testNode(QTcpSocket *socket, const QString &id) {
+  socket->setProperty("stream", true); // answered once, when it has answered
+  QPointer<QTcpSocket> held(socket);
+  HubNodes::Test(id, this, [held, id](int status, const QString &why,
+                                      const QJsonObject &system) {
+    if (!held) {
+      return;
+    }
+    QJsonObject object;
+    object.insert(QStringLiteral("id"), id);
+    object.insert(QStringLiteral("ok"), why.isEmpty());
+    if (why.isEmpty()) {
+      object.insert(QStringLiteral("system"), system);
+    } else {
+      object.insert(QStringLiteral("error"), why);
+    }
+    answerHeld(held, FormatHttpResponse(status, toJson(object)));
+  });
+}
+
 void ApiServer::remoteConfig(QTcpSocket *socket, const QString &remote) {
   socket->setProperty("stream", true); // answered once, when rclone has
   RcloneConfigRegistry &config = RcloneConfigRegistry::instance();
@@ -2470,6 +2852,12 @@ void ApiServer::read(QTcpSocket *socket) {
     return;
   }
 
+  // Handed on to another machine: what arrives is that machine's to read,
+  // and relayToNode() passes it along.
+  if (socket->property("relay").toBool()) {
+    return;
+  }
+
   QByteArray buffer = socket->property("buffer").toByteArray();
   buffer += socket->readAll();
 
@@ -2479,8 +2867,18 @@ void ApiServer::read(QTcpSocket *socket) {
   {
     HttpRequest head;
     int bodyStart = 0;
-    if (ParseHttpHead(buffer, &head, &bodyStart) == HttpParseResult::Complete &&
-        head.method == QLatin1String("POST")) {
+    const bool complete =
+        ParseHttpHead(buffer, &head, &bodyStart) == HttpParseResult::Complete;
+    // For another machine: passed on as it comes, body and all, so a file
+    // sent through the hub is never held here whole. Its sign-in is ours and
+    // is answered below like any other request.
+    if (complete && head.path.startsWith(QLatin1String("/n/")) &&
+        hubSignInPath(head.path).isEmpty()) {
+      socket->setProperty("buffer", QByteArray());
+      relayToNode(socket, head, buffer.mid(bodyStart));
+      return;
+    }
+    if (complete && head.method == QLatin1String("POST")) {
       const QStringList parts = segmentsOf(head.path);
       if (parts.size() == 3 && parts.at(0) == QLatin1String("remotes") &&
           parts.at(2) == QLatin1String("receive")) {
@@ -2511,6 +2909,19 @@ void ApiServer::read(QTcpSocket *socket) {
 }
 
 void ApiServer::answer(QTcpSocket *socket, const HttpRequest &request) {
+  // Signing in under a machine's prefix is signing in to this hub: the page
+  // of another machine, handed on, shows its sign-in form when it has no
+  // secret, and the secret it needs is this one's. See relayToNode().
+  if (request.path.startsWith(QLatin1String("/n/"))) {
+    const QString rest = hubSignInPath(request.path);
+    if (!rest.isEmpty()) {
+      HttpRequest here = request;
+      here.path = rest;
+      answer(socket, here);
+      return;
+    }
+  }
+
   // HEAD is GET with the body cut off. Health checks and proxies send it,
   // and a front page that answers "method not allowed" to a monitor looks
   // exactly like a front page that is broken.
@@ -2669,6 +3080,38 @@ void ApiServer::answer(QTcpSocket *socket, const HttpRequest &request) {
     if (asked.method == QLatin1String("POST") && parts.size() == 1 &&
         parts.at(0) == QLatin1String("remotes")) {
       changeRemote(socket, asked, QString());
+      return;
+    }
+    if (asked.method == QLatin1String("POST") && parts.size() == 3 &&
+        parts.at(0) == QLatin1String("nodes") &&
+        parts.at(2) == QLatin1String("test")) {
+      testNode(socket, parts.at(1));
+      return;
+    }
+    if (asked.method == QLatin1String("POST") && parts.size() == 3 &&
+        parts.at(0) == QLatin1String("nodes") &&
+        parts.at(2) == QLatin1String("desktop")) {
+      // A pass to that machine's window, as a cookie: see relayToNode().
+      HubNodes::Node node;
+      if (!HubNodes::Find(parts.at(1), &node)) {
+        reply(FormatHttpResponse(404, problem(QStringLiteral("there is no such machine"))));
+        return;
+      }
+      if (node.desktop.isEmpty()) {
+        reply(FormatHttpResponse(
+            404, problem(QStringLiteral("no desktop address is set for %1").arg(node.name))));
+        return;
+      }
+      QHash<QString, QString> extra;
+      extra.insert(QStringLiteral("Set-Cookie"),
+                   QStringLiteral("%1=%2; Path=/n/; HttpOnly; SameSite=Strict; Max-Age=43200")
+                       .arg(QLatin1String(HubNodes::kDesktopCookie),
+                            HubNodes::IssueDesktopPass()));
+      QJsonObject object;
+      object.insert(QStringLiteral("id"), node.id);
+      object.insert(QStringLiteral("path"), QStringLiteral("/n/%1/desktop/").arg(node.id));
+      qCDebug(rbApp) << "hub: gave a pass to the window of" << node.id;
+      reply(FormatHttpResponse(200, toJson(object), "application/json", extra));
       return;
     }
     if (asked.method == QLatin1String("POST") && parts.size() == 3 &&
@@ -3356,6 +3799,65 @@ int ApiServer::command(const HttpRequest &request, QByteArray *body) {
     return 200;
   }
 
+  // ---- machines this one is a hub for (hub_nodes.h) ----------------------
+
+  if (post && parts.size() == 1 && parts.at(0) == QLatin1String("nodes")) {
+    const QJsonObject given = options(request);
+    HubNodes::Node node;
+    node.id = given.value(QStringLiteral("id")).toString();
+    node.name = given.value(QStringLiteral("name")).toString();
+    node.url = QUrl(given.value(QStringLiteral("url")).toString());
+    node.key = given.value(QStringLiteral("key")).toString();
+    node.desktop = QUrl(given.value(QStringLiteral("desktop")).toString());
+    QString why;
+    if (!HubNodes::Add(node, &why)) {
+      return refuseTask(400, QStringLiteral("bad_field"), why);
+    }
+    HubNodes::Find(node.id, &node);
+    qCDebug(rbApp) << "API added machine" << node.id << node.url.toString();
+    *body = toJson(HubNodes::Describe(node));
+    return 201;
+  }
+  if (put && parts.size() == 2 && parts.at(0) == QLatin1String("nodes")) {
+    const QJsonObject given = options(request);
+    QString why;
+    if (!HubNodes::Find(parts.at(1), nullptr)) {
+      return refuseTask(404, QStringLiteral("no_such_node"),
+                        QStringLiteral("there is no such machine"));
+    }
+    // The desktop address checked first, so nothing is changed by half.
+    const QString desktop = given.value(QStringLiteral("desktop")).toString();
+    if (!desktop.trimmed().isEmpty() && HubNodes::Address(desktop, &why).isEmpty()) {
+      return refuseTask(400, QStringLiteral("bad_field"),
+                        QStringLiteral("the desktop address: ") + why);
+    }
+    if (!HubNodes::Update(parts.at(1), given.value(QStringLiteral("name")).toString(),
+                          given.value(QStringLiteral("url")).toString(),
+                          given.value(QStringLiteral("key")).toString(), &why)) {
+      return refuseTask(400, QStringLiteral("bad_field"), why);
+    }
+    // Given, even empty, is set: empty forgets it.
+    if (given.contains(QStringLiteral("desktop")) &&
+        !HubNodes::SetDesktop(parts.at(1), desktop, &why)) {
+      return refuseTask(400, QStringLiteral("bad_field"), why);
+    }
+    HubNodes::Node node;
+    HubNodes::Find(parts.at(1), &node);
+    *body = toJson(HubNodes::Describe(node));
+    return 200;
+  }
+  if (del && parts.size() == 2 && parts.at(0) == QLatin1String("nodes")) {
+    if (!HubNodes::Remove(parts.at(1))) {
+      return refuseTask(404, QStringLiteral("no_such_node"),
+                        QStringLiteral("there is no such machine"));
+    }
+    qCDebug(rbApp) << "API removed machine" << parts.at(1);
+    QJsonObject object;
+    object.insert(QStringLiteral("deleted"), parts.at(1));
+    *body = toJson(object);
+    return 200;
+  }
+
   // keys/{id} -- take one back
   if (del && parts.size() == 2 && parts.at(0) == QLatin1String("keys")) {
     if (!ApiAuth::Keys::instance().remove(parts.at(1))) {
@@ -3833,6 +4335,28 @@ int ApiServer::get(const HttpRequest &request, QByteArray *body,
     QJsonArray array;
     for (const Webhook &hook : Webhooks::instance().list()) {
       array.append(describeHook(hook));
+    }
+    *body = toJson(array);
+    return 200;
+  }
+
+  // What the window looks like now, for a hub's front page (H5). Only a
+  // window can say: the daemon has nothing to draw.
+  if (path == QLatin1String("/api/v1/screen")) {
+    const QByteArray picture = grabScreen();
+    if (picture.isEmpty()) {
+      *body = problem(QStringLiteral("this machine has no window to show"));
+      return 404;
+    }
+    *contentType = picture.startsWith("\x89PNG") ? "image/png" : "image/jpeg";
+    *body = picture;
+    return 200;
+  }
+
+  if (path == QLatin1String("/api/v1/nodes")) {
+    QJsonArray array;
+    for (const HubNodes::Node &node : HubNodes::List()) {
+      array.append(HubNodes::Describe(node));
     }
     *body = toJson(array);
     return 200;

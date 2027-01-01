@@ -39,7 +39,9 @@
 #include "osx_helper.h"
 #endif
 #include "file_dialog.h"
+#include <QBuffer>
 #include <QClipboard>
+#include <QPixmap>
 #include <QPointer>
 #include <QStyleFactory>
 #include <QInputDialog>
@@ -746,6 +748,36 @@ MainWindow::MainWindow() {
     mCloseToTray = false;
     close();
   });
+
+  // A picture of this window for a hub's front page (GET /api/v1/screen).
+  // The window only, never the rest of the screen: it is what the card is
+  // about, and the rest is nobody's business. Rendered from the widgets, so a
+  // minimised or covered window still gives its picture.
+  {
+    QPointer<MainWindow> self(this);
+    ApiServer::setScreenGrab([self]() -> QByteArray {
+      if (!self) {
+        return QByteArray();
+      }
+      QPixmap picture = self->grab();
+      if (picture.isNull()) {
+        return QByteArray();
+      }
+      if (picture.width() > 640) {
+        picture = picture.scaledToWidth(640, Qt::SmoothTransformation);
+      }
+      QByteArray bytes;
+      QBuffer buffer(&bytes);
+      buffer.open(QIODevice::WriteOnly);
+      // PNG where this Qt has no JPEG plugin: bigger, still a picture.
+      if (!picture.save(&buffer, "JPG", 70)) {
+        bytes.clear();
+        buffer.seek(0);
+        picture.save(&buffer, "PNG");
+      }
+      return bytes;
+    });
+  }
 
   // The page that shows what this window shows. Offered here because the
   // address and the token are otherwise printed only by the daemon, and a
@@ -2262,6 +2294,7 @@ MainWindow::MainWindow() {
 }
 
 MainWindow::~MainWindow() {
+  ApiServer::setScreenGrab(nullptr);
   auto settings = GetSettings();
   settings->setValue("MainWindow/geometry", saveGeometry());
 }

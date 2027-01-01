@@ -79,4 +79,8 @@ private:
   // binary now (DetectRcloneRepo), so there is nothing here to type in and
   // nothing to validate against GitHub.
   void showDetectedRepo();
+
+  // Other machines reached through this one as a hub (hub_nodes.h): the
+  // web page's Machines tab, in the window.
+  void addMachinesTab();
 };

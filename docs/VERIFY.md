@@ -2242,6 +2242,98 @@ marker: `ProcessFor` ใน `rclone_config.cpp`
 | 1 | test: กล่องรีโหมดใหม่ · Save · Cancel ทันที · กล่องหาย | หน้าต่างยังอยู่ (ก่อนแก้: crash) | ✅ **PASS** | AI / 2026-10-20 · `test_window` · ไม่มีตัวแก้ → exit 139 · มี → ผ่าน |
 | 2 | หน้าต่าง · New remote… · กรอก · Save แล้วกด Cancel เร็วๆ | หน้าต่างไม่ปิดตัวเอง | ⬜ | |
 
+### V-99 · ศูนย์กลาง: หน้าแรกเป็นการ์ดเครื่องพร้อมภาพหน้าต่าง (H5)
+
+marker: `GET /api/v1/screen` · `ApiServer::setScreenGrab` · `MainWindow` (grab) · `fillMachineShots` · `machine-card` ใน `app.js`
+
+แต่ละการ์ดมีภาพหน้าต่างโปรแกรมของเครื่องนั้น (ไม่ใช่ทั้งจอ) ถามใหม่ทุก 10 วิ ตอนแท็บเปิดอยู่
+กดภาพแล้วเปิดหน้าจอถ้าเครื่องนั้นมีที่อยู่ desktop ไม่งั้นเปิดหน้าเว็บ · เปิดศูนย์กลางที่ root แล้วเริ่มที่การ์ดเลย
+
+| # | ทำอะไร | ต้องได้อะไร | ผล | ผู้ทดสอบ / วันที่ |
+|---|---|---|---|---|
+| 1 | ctest `test_hub` | ไม่มีหน้าต่าง → 404 · ไม่ล็อกอิน 401 · key read/control 403 · admin ได้ `image/jpeg` · ผ่าน `/n/local/` ได้ภาพเดียวกัน · PNG ได้ `image/png` | ✅ **PASS** | AI / 2027-01-01 · 31/31 |
+| 2 | test_window `theWindowGivesAPictureOfItself` | หน้าต่างจริงให้ JPEG ที่เปิดได้ กว้างไม่เกิน 640 เล็กกว่า 400 KB | ✅ **PASS** | AI / 2027-01-01 · ไม่ตั้ง grab → FAIL |
+| 3 | `check_ui --only machines` | เปิด root แล้วไป `#/machines` · การ์ด UI self มีภาพ (image เต็ม) หรือคำแทน (Lite) · UI off ไม่มีภาพ | ✅ **PASS** | AI / 2027-01-01 · 19991 `--from-source` 8/8 · ภาพ UI self กว้าง 640px · รอบแรก test รอแค่สถานะ (เร็วกว่าภาพ) → เพิ่ม `data-asked` ให้รอจนถามภาพเสร็จ |
+| 4 | `verify_live --only hub` | `/screen` ไม่ล็อกอิน 401 · ผ่าน `/n/` ได้ภาพหรือ 404 ถ้าไม่มีหน้าต่าง | ✅ **PASS** | AI / 2027-01-01 · 19991 6/6 |
+| 4a | Docker ในเครื่อง: เปิด root ของ 19991 ใน Chrome | เริ่มที่ `#/machines` · การ์ด hub และ Docker node (`rb-hubnode-test` จาก image ใหม่) มีภาพหน้าต่างทั้งคู่ | ✅ **PASS** | AI / 2027-01-01 · กล่อง dialog ที่ลอยอยู่ (Rclone Update) ไม่อยู่ในภาพ: ภาพเป็นของหน้าต่างหลักเท่านั้น |
+| 5 | **ด้วยมือ** · เปิด `http://localhost:19991/` | เห็นการ์ดเครื่อง ภาพหน้าต่างขยับตามจริงภายใน ~10 วิ · กดภาพ Docker node → เปิดหน้าจอ | ⬜ | |
+
+### V-98 · ศูนย์กลาง: หน้าจอ (selkies) ของเครื่องอื่นที่ /n/{id}/desktop/ ด้วยบัตรผ่าน (H4)
+
+marker: `HubNodes::IssueDesktopPass` · `desktop` ใน `ApiServer::relayToNode` · `POST /api/v1/nodes/{id}/desktop` ·
+`data-machine-desktop` ใน `app.js` · `openMachineDesktop` ใน `preferences_dialog.cpp`
+
+แต่ละเครื่องมีที่อยู่ที่สองได้ คือที่อยู่หน้าจอ (selkies เช่น `http://host:3000`) ศูนย์กลางส่งต่อ `/n/{id}/desktop/*` ไปที่นั่น รวม websocket ด้วย
+แต่ไม่ส่ง key ของเครื่องไป เพราะ key เป็นของ API ไม่ใช่ของหน้าจอ
+เปิดหน้าหรือ websocket แบบนี้ browser ใส่ header เองไม่ได้ ศูนย์กลางจึงออก **บัตรผ่าน** ให้ admin เป็น cookie
+`rb_desktop` (HttpOnly · SameSite=Strict · Path=/n/ · 12 ชม. · เก็บในหน่วยความจำอย่างเดียว) ไม่มีบัตรได้ 401 และไม่ถึงเครื่องปลายทาง
+
+| # | ทำอะไร | ต้องได้อะไร | ผล | ผู้ทดสอบ / วันที่ |
+|---|---|---|---|---|
+| 1 | ctest `test_hub` (selkies จำลอง: หน้า + websocket echo) | 29 ข้อผ่าน: ไม่มีบัตร/บัตรปลอม/key read/key control → 401 และไม่ถึงปลายทาง · key control ขอบัตร → 403 · cookie เป็น HttpOnly, SameSite=Strict, Path=/n/ · มีบัตรแล้วผ่าน · ปลายทางไม่ได้ key ของเครื่อง ไม่ได้ `rb_desktop` แต่ได้ cookie อื่นของมัน · websocket ได้ 101 แล้ว echo ได้ทั้งสองทาง · `/desktop` → 301 · ไม่มีที่อยู่ → 404 · `/n/local/desktop/` → 404 · ที่อยู่ว่าง = ลบ | ✅ **PASS** | AI / 2027-01-01 · ตัดประตูออกและไม่ส่ง Upgrade → 3 ข้อ FAIL |
+| 2 | test_window `machinesAreAddedAndRemovedInPreferences` | ช่อง desktop ในฟอร์ม Add ถูกเก็บ · ปุ่ม Open desktop กดได้เมื่อมีที่อยู่ | ✅ **PASS** | AI / 2027-01-01 |
+| 3 | `check_ui --only machines` | ปุ่ม Desktop ขึ้นเฉพาะเครื่องที่มีที่อยู่ · กดแล้วเปิดแท็บใหม่ `/n/ui-self/desktop/` ได้ 200 · `document.cookie` ไม่เห็นบัตร · context ใหม่ที่ไม่มีบัตรได้ 401 | ✅ **PASS** | AI / 2027-01-01 · 19991 ที่ build ใหม่ · กลุ่ม machines 7/7 |
+| 4 | `verify_live --only hub` | ไม่มีบัตร 401 · ขอบัตรได้ cookie HttpOnly/SameSite=Strict · มีบัตรแล้ว 200 | ✅ **PASS** | AI / 2027-01-01 · 19991 · 5/5 |
+| 5 | Docker ในเครื่อง: 19991 เป็นศูนย์กลาง · `rb-hubnode-test` เป็นเครื่องปลายทาง ที่อยู่ desktop `http://rb-hubnode-test:3000` | Desktop เปิดหน้าจอ selkies ของเครื่องปลายทางในเบราว์เซอร์ ผ่าน websocket | ✅ **PASS** | AI / 2027-01-01 · Chrome ผ่าน Playwright · `/n/dock2/desktop/` ได้ websocket frame 30 อัน · เครื่องชั่วคราวชี้ selkies ของ 19991 เอง (โหมด both) → เห็นหน้าต่าง Rclone Browser เต็มๆ ผ่านศูนย์กลาง · `document.cookie` ไม่มีบัตร |
+| 5a | **ด้วยมือ** · ข้อ 5 เอง: ลากเมาส์ พิมพ์ ในแท็บ Desktop | หน้าจอตอบสนอง (AI ยังไม่ได้ดูว่าเมาส์และคีย์บอร์ดไปถึงจริง) | ⬜ | |
+| 5b | image เต็มที่ตั้ง `RB_MODE=web`: เปิดหน้าจอ selkies | ไม่มีกล่อง "Rclone Browser is already running" (ก่อนแก้: autostart เรียก `rb-desktop` ซ้ำกับ daemon ของ supervisor) | ✅ **PASS** | AI / 2027-01-01 · `rb-desktop` เดิมใน `RB_MODE=web` → abort (exit 134) · ใหม่ → exit 0 · ภาพผ่านศูนย์กลางไม่มีกล่องแล้ว · **ยังไม่ได้ build image ใหม่** ลองด้วยการ copy สคริปต์เข้า container ชั่วคราว |
+| 6 | **ด้วยมือ** · ศูนย์กลาง → saltbox ที่อยู่ desktop `http://saltbox.<tailnet>.ts.net:3000` | เห็นหน้าต่าง Rclone Browser ของ saltbox · **ดูอย่างเดียว ห้ามสั่ง stop งานจริง** | ⬜ | |
+| 7 | **ด้วยมือ** · หน้าต่าง: Preferences → Machines → Open desktop | เปิดที่อยู่ desktop ของเครื่องนั้นตรงๆ ในเบราว์เซอร์ | ⬜ | |
+
+### V-97 · ศูนย์กลาง: แท็บ Machines บนหน้าเว็บ · ตัวเลือกเครื่องบนหัวหน้า · Preferences → Machines ในหน้าต่าง (H3)
+
+marker: `drawMachines` · `#machine` · `hubApi` ใน `app.js` · `PreferencesDialog::addMachinesTab` · `HubNodes::Test`
+
+แท็บ Machines ขึ้นให้เฉพาะ admin ของศูนย์กลาง และถาม `/api/v1/nodes` ที่ root ของศูนย์กลางเสมอ แม้จะเปิดอยู่ใต้ `/n/x/`
+แต่ละเครื่องแสดงสถานะจาก `/system` ของมันเอง (ผ่านศูนย์กลาง) รอไม่เกิน 3 วิ เครื่องไหนไม่ตอบก็ขึ้น offline โดยไม่ทำให้ทั้งหน้าค้าง
+ในหน้าต่าง Preferences มีแท็บ Machines ใช้รายการเดียวกัน (`HubNodes`) และปุ่ม Test ใช้ `HubNodes::Test` ตัวเดียวกับ API
+
+| # | ทำอะไร | ต้องได้อะไร | ผล | ผู้ทดสอบ / วันที่ |
+|---|---|---|---|---|
+| 1 | `check_ui --only machines` (เพิ่มเครื่องชั่วคราว 2 เครื่อง: ตัวเองในชื่ออื่น และพอร์ตที่ไม่มีใครฟัง) | ศูนย์กลางกับ UI self ขึ้น online · UI off ขึ้น offline · ตัวเลือกบนหัวพาไป `/n/ui-self/#/machines` แล้วกลับ โดยไม่ต้องล็อกอินซ้ำ · เพิ่ม/Test/ลบผ่านฟอร์ม (Cancel แล้วยังอยู่ Yes แล้วหาย) · ไม่มี key บนหน้า · key ระดับ control ไม่เห็นแท็บและตัวเลือก | ✅ **PASS** | AI / 2026-12-30 · 19991 `--from-source` · app.js เดิม → 3 ข้อ FAIL · หลังรันไม่มีเครื่องค้างใน `/nodes` |
+| 2 | `check_ui --only prefix` หลังเพิ่ม H3 | ยังผ่าน 4 ข้อ (proxy ทดสอบส่ง `/api/v1/nodes` ที่ root ต่อให้ daemon ได้ เพราะหน้าใต้ `/n/` ตั้งใจถามที่ศูนย์กลาง) | ✅ **PASS** | AI / 2026-12-30 |
+| 3 | test_window `machinesAreAddedAndRemovedInPreferences` | เพิ่มผ่านฟอร์มแล้วอยู่ในตาราง พร้อม key ที่ใส่ · No แล้วยังอยู่ · Yes แล้วหาย | ✅ **PASS** | AI / 2026-12-30 · ไม่มีแท็บ → FAIL |
+| 4 | **ด้วยมือ** · หน้าเว็บของเครื่องนี้ (19999) → Machines → เพิ่ม saltbox ด้วย admin key ของมัน | ขึ้น online พร้อมจำนวนงานที่รัน · Open แล้วเห็นหน้าเว็บของ saltbox · **ดูอย่างเดียว ห้ามสั่ง stop งานจริง** | ⬜ | |
+| 5 | **ด้วยมือ** · ตัวเลือกบนหัว: สลับไปมาระหว่างเครื่องนี้กับ saltbox | อยู่แท็บเดิม ไม่ถามล็อกอิน | ⬜ | |
+| 6 | **ด้วยมือ** · หน้าต่าง: Preferences → Machines → Test / Open in browser | Test ขึ้น online · rclone … · Open เปิด `http://127.0.0.1:<พอร์ต>/n/<id>/` | ⬜ | |
+
+### V-96 · ศูนย์กลาง: เครื่องอื่นเปิดผ่านเครื่องนี้ที่ /n/{id}/ ด้วยการล็อกอินครั้งเดียว (H2)
+
+marker: `HubNodes` (`hub_nodes.cpp`) · `ApiServer::relayToNode` · `/api/v1/nodes`
+
+เครื่องนี้เป็นประตูอย่างเดียว ทุกเครื่องยังทำงานและเก็บประวัติของตัวเอง
+ศูนย์กลางเก็บที่อยู่กับ admin key ของแต่ละเครื่องไว้ (บน Windows ปิดด้วย DPAPI ของผู้ใช้คนนี้)
+แล้วส่งต่อ `/n/{id}/...` ไปให้เครื่องนั้นพร้อม key ของมัน
+ส่วน API ของเครื่องอื่นผ่านได้เฉพาะคนที่ล็อกอินเครื่องนี้ด้วยสิทธิ์ admin
+ตัวหน้าเว็บกับที่อยู่ `/stream/` ผ่านได้โดยไม่ต้องล็อกอิน เหมือนเปิดที่เครื่องนั้นตรงๆ
+`/n/local/` คือเครื่องนี้เอง
+
+| # | ทำอะไร | ต้องได้อะไร | ผล | ผู้ทดสอบ / วันที่ |
+|---|---|---|---|---|
+| 1 | ctest `test_hub` (เครื่องปลายทางจำลองบนพอร์ตจริง) | 20 ข้อผ่าน: ไม่ล็อกอิน 401 · key อ่านอย่างเดียว 403 และไม่ถึงปลายทาง · ปลายทางได้ key ของมัน ไม่เคยได้ secret ของศูนย์กลาง · ข่าวไหลมาทีละอัน · body 8 MB ถึงครบ · เครื่องที่ปิดหรือวางสายกลางคันได้ 502 `node_offline` ภายใน 6 วิ · ชื่อไฟล์ภาษาไทย/เว้นวรรค encode ครั้งเดียว · `/n/fake` → 301 · `GET /nodes` ไม่มี key · ใน settings ไม่มี key ตรงๆ (`dpapi:`) | ✅ **PASS** | AI / 2026-12-30 · ตัดประตูออก → `theApiOfAMachineNeedsAnAdministratorHere` FAIL · ใน log ไม่มี key สักครั้ง |
+| 2 | ctest `test_hub` บน Linux Qt 6.4 (`scripts/ci_linux_local.sh`) | ผ่านเหมือน Windows (key เก็บแบบ `plain:` ในไฟล์ settings ของผู้ใช้) | ✅ **PASS** | AI / 2026-12-30 · พร้อม `test_api_server` และ `test_window` |
+| 2b | `verify_live --only hub` กับ container จริง (19991) | `/n/local/` ไม่มี token 401 มี 200 · เพิ่มเครื่องที่ชี้กลับมาหาตัวเอง → test ok · `/n/verify-live/api/v1/system` 200 · เครื่องที่ไม่มี 404 · token ไม่อยู่ใน `GET /nodes` · ลบทิ้งตอนจบ | ✅ **PASS** | AI / 2026-12-30 · 19991 |
+| 3 | **ด้วยมือ** · บนเครื่องปลายทาง (เช่น saltbox): Settings · API keys · สร้าง key **admin** | ได้ key | ⬜ | |
+| 4 | **ด้วยมือ** · เครื่องนี้: `POST /api/v1/nodes` (id, url `http://<เครื่อง>.ts.net:19999`, key) แล้ว `POST /api/v1/nodes/{id}/test` | `ok: true` พร้อม `system` ของเครื่องนั้น | ⬜ | |
+| 5 | **ด้วยมือ** · เบราว์เซอร์: `http://<เครื่องนี้>:<พอร์ต>/n/{id}/` | หน้าเว็บของเครื่องนั้นขึ้นมา ล็อกอินด้วยรหัสของ**เครื่องนี้** แล้วเห็นรีโหมดและงานของเครื่องนั้น · ดูอย่างเดียว ห้ามสั่ง stop งานจริง | ⬜ | |
+| 6 | **ด้วยมือ** · ปิดเครื่องปลายทาง (หรือใส่พอร์ตผิด) แล้วเปิด `/n/{id}/` | ขึ้น 502 "… is not answering" ภายในราว 5 วิ ไม่ค้าง | ⬜ | |
+
+### V-95 · หน้าเว็บทำงานใต้ prefix (`/n/{id}/`) ได้: ทุกที่อยู่ที่หน้าสร้างอยู่ใต้ที่ที่มันถูกเปิด (H1)
+
+marker: `BASE` · `at()` ใน `app.js` · `rb.token:/n/`
+
+หน้าเว็บคำนวณ `BASE` จาก `location.pathname`
+ทุก fetch, event stream, ไอคอน, stream URL และ OpenAPI ใช้ `at(path)` ไม่ใช้ `/api/v1` จาก root อีกต่อไป
+ทุกเครื่องใต้ `/n/` ใช้ token ชุดเดียวกัน (`rb.token:/n/`) เพราะล็อกอินผ่านศูนย์กลางตัวเดียว
+ถ้ายังไม่มี จะลองใช้ `rb.token` ของหน้า root ของศูนย์กลาง ส่วน prefix อื่นเก็บแยกของใครของมัน
+
+| # | ทำอะไร | ต้องได้อะไร | ผล | ผู้ทดสอบ / วันที่ |
+|---|---|---|---|---|
+| 1 | `check_ui --only prefix` (proxy ทดสอบตอบเฉพาะ `/n/test/` นอกนั้น 404) | เปิดแล้วล็อกอินอยู่ (`rb.token:/n/`) · เปิดทุกแท็บ ไม่มีคำขอนอก prefix · ไอคอน 10 อันอยู่ใต้ prefix · event stream ตอบ 200 | ✅ **PASS** | AI / 2026-12-30 · 19991 · app.js เดิม → 3 ข้อ FAIL (`/api/v1/languages`, `/api/v1/auth` → 404) |
+| 1b | `check_ui --only prefix`: มีแค่ `rb.token` ของ root | หน้าใต้ `/n/test/` ไม่ถามล็อกอินอีก | ✅ **PASS** | AI / 2026-12-30 · 19991 `--from-source` |
+| 2 | `check_ui --only tabs` ที่ root เหมือนเดิม | ไม่มีอะไรเปลี่ยนเมื่อเปิดที่ `/` | ✅ **PASS** | AI / 2026-12-30 · 19991 |
+| 3 | **ด้วยมือ** · เปิดหน้าเว็บเดิมที่ `/` บน 19999 | ล็อกอินเดิมยังอยู่ (`rb.token`) ไม่ต้องล็อกอินใหม่ | ⬜ | |
+
 ### V-94 · Transfers นับเฉพาะไฟล์ที่ต้องส่ง ไม่ใช่ทุกไฟล์ของต้นทาง
 
 marker: `JobStats::filesToTransfer` · `filesToTransfer` ใน stats ของ `/jobs` · `filesToSend` (หน้าเว็บ)

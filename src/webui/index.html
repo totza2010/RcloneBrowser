@@ -15,7 +15,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Rclone Browser</title>
-  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="app.css">
 </head>
 <body>
 
@@ -58,6 +58,8 @@
       <span id="live" class="dot" title="event stream"></span>
       <strong>Rclone Browser</strong>
       <span id="version" class="muted"></span>
+      <!-- Shown under a hub with other machines: the same page on another. -->
+      <select id="machine" class="hidden" title="which machine"></select>
     </div>
     <div class="controls">
       <span id="summary" class="muted"></span>
@@ -85,6 +87,7 @@
     <button data-tab="schedules">Schedules</button>
     <button data-tab="history">History</button>
     <button data-tab="settings">Settings</button>
+    <button data-tab="machines" class="hidden">Machines</button>
     <button data-tab="api">API</button>
   </nav>
 
@@ -161,6 +164,7 @@
     <section id="tab-schedules" class="tab"></section>
     <section id="tab-history" class="tab"></section>
     <section id="tab-settings" class="tab"></section>
+    <section id="tab-machines" class="tab"></section>
     <section id="tab-api" class="tab"></section>
   </main>
 
@@ -569,6 +573,6 @@
   </div>
 </div>
 
-<script src="/app.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

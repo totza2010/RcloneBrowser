@@ -434,6 +434,86 @@ def check_webhook(api, ctx):
     server.shutdown()
 
 
+def hub_get(api, path, token):
+    """GET of an address under /n/, outside /api/v1: (status, parsed body)."""
+    headers = {"Authorization": "Bearer " + token} if token else {}
+    req = urllib.request.Request(api.base + path, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            status, payload = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        status, payload = e.code, e.read()
+    try:
+        return status, json.loads(payload) if payload else None
+    except ValueError:
+        return status, payload
+
+
+def check_hub(api, ctx):
+    """V-96: this program as a hub. Only itself is reached -- as /n/local/ and
+    as a machine added for the check, pointed back at its own port -- so no
+    other machine is asked anything."""
+    st_no, _ = hub_get(api, "/n/local/api/v1/system", "")
+    st_yes, system = hub_get(api, "/n/local/api/v1/system", api.token)
+    say("pass" if st_no == 401 and st_yes == 200 and "runningJobs" in (system or {}) else "fail",
+        "/n/local/ is this machine, only for whoever is signed in (V-96)",
+        "no token -> %s · token -> %s" % (st_no, st_yes))
+
+    # The port it listens on where it runs: inside the container, 19999.
+    port = 19999 if ctx.get("container") else urllib.parse.urlsplit(api.base).port
+    st, node, _ = api.post("/nodes", {"id": "verify-live", "url": "http://127.0.0.1:%s" % port,
+                                      "key": api.token})
+    if st != 201:
+        return say("fail", "add a machine (V-96)", "status %s %s" % (st, node))
+    ctx["node"] = "verify-live"
+    st_list, nodes, _ = api.get("/nodes")
+    st_test, test, _ = api.post("/nodes/verify-live/test")
+    st_via, via = hub_get(api, "/n/verify-live/api/v1/system", api.token)
+    st_off, _ = hub_get(api, "/n/nobody/", api.token)
+    ok = (st_list == 200 and api.token not in json.dumps(nodes) and st_test == 200 and
+          (test or {}).get("ok") and st_via == 200 and st_off == 404)
+    say("pass" if ok else "fail", "a machine is added, tested and reached through /n/, its key never shown (V-96)",
+        "list %s · test %s %s · /n/verify-live %s · unknown %s" % (
+            st_list, st_test, (test or {}).get("error", "ok"), st_via, st_off))
+
+    # V-98: its window, pointed at this program's own page as a stand-in for
+    # selkies -- what is checked is the door, not the picture.
+    st_set, _, _ = api.call("PUT", "/nodes/verify-live", {"desktop": "http://127.0.0.1:%s" % port})
+    st_bare, _ = hub_get(api, "/n/verify-live/desktop/", "")
+    req = urllib.request.Request(api.base + "/api/v1/nodes/verify-live/desktop", data=b"{}", method="POST",
+                                 headers={"Authorization": "Bearer " + api.token,
+                                          "Content-Type": "application/json"})
+    cookie, st_pass = "", 0
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            st_pass, cookie = r.status, r.headers.get("Set-Cookie", "")
+    except urllib.error.HTTPError as e:
+        st_pass = e.code
+    pass_value = cookie.split(";")[0]
+    st_with = 0
+    if pass_value:
+        req = urllib.request.Request(api.base + "/n/verify-live/desktop/", headers={"Cookie": pass_value})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                st_with = r.status
+        except urllib.error.HTTPError as e:
+            st_with = e.code
+    ok = (st_set == 200 and st_bare == 401 and st_pass == 200 and "HttpOnly" in cookie and
+          "SameSite=Strict" in cookie and st_with == 200)
+    # V-99: the picture on the front page's card. A window has one, the
+    # daemon has none (404); either way only for an administrator.
+    st_shot_no, _ = hub_get(api, "/api/v1/screen", "")
+    st_shot, shot = hub_get(api, "/n/verify-live/api/v1/screen", api.token)
+    is_picture = isinstance(shot, (bytes, bytearray)) and (shot[:2] == b"\xff\xd8" or shot[:4] == b"\x89PNG")
+    say("pass" if st_shot_no == 401 and (st_shot == 404 or (st_shot == 200 and is_picture)) else "fail",
+        "the window's picture, through the hub, only for an administrator (V-99)",
+        "no token %s · through /n/ %s%s" % (st_shot_no, st_shot,
+                                            " (%d bytes)" % len(shot) if st_shot == 200 and shot else " (no window)"))
+    say("pass" if ok else "fail", "a machine's desktop opens only with a pass from an administrator (V-98)",
+        "set %s · no pass %s · pass %s (%s) · with it %s" % (
+            st_set, st_bare, st_pass, "HttpOnly" if "HttpOnly" in cookie else "no HttpOnly", st_with))
+
+
 def check_serve(api, ctx):
     port = 18900
     st, body, _ = api.post("/remotes/%s/serve" % ctx["remote"], {
@@ -470,6 +550,8 @@ def clean_up(api, ctx):
         api.call("DELETE", "/tasks/" + urllib.parse.quote(tid, safe=""))
     if ctx.get("hook"):
         api.call("DELETE", "/webhooks/" + ctx["hook"])
+    if ctx.get("node"):
+        api.call("DELETE", "/nodes/" + ctx["node"])
     if ctx.get("key_id"):
         api.call("DELETE", "/keys/" + ctx["key_id"])
     # Only what this run made: nothing else on the remote is touched.
@@ -491,7 +573,8 @@ def main():
     parser.add_argument("--remote", required=True, help="a remote to make the scratch folder on")
     parser.add_argument("--local", help="a folder of the program's machine to download into "
                         "(the scratch folder is made inside it)")
-    parser.add_argument("--skip", default="", help="comma-separated: bandwidth,serve,webhook,backup")
+    parser.add_argument("--skip", default="", help="comma-separated: bandwidth,serve,webhook,backup,hub")
+    parser.add_argument("--only", default="", help="comma-separated checks that need no remote, alone: hub")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
     VERBOSE = args.verbose
@@ -514,9 +597,14 @@ def main():
 
     print("Checking %s with remote %s, scratch folder %s\n" % (args.base, args.remote, ctx["scratch"]))
     started = time.time()
+    only = set(filter(None, args.only.split(",")))
     try:
         check_system(api, ctx)
-        if check_remote(api, ctx):
+        if "hub" not in skip and (not only or "hub" in only):
+            check_hub(api, ctx)
+        if only:
+            pass
+        elif check_remote(api, ctx):
             check_upload(api, ctx)
             check_cat(api, ctx)
             check_question(api, ctx)

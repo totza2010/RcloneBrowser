@@ -15,10 +15,27 @@
 //     secret as a query parameter for that one endpoint -- would have put it
 //     in a URL after all.
 
-const KEY = "rb.token";
+// Where the page is served from, ending in a slash: "/" when it is opened
+// straight from the daemon, "/n/saltbox/" when a hub hands it on. Every
+// address the page asks for is built on it (at()), never written from the
+// root, so the same page works under whatever prefix it is given.
+const BASE = location.pathname.replace(/[^/]*$/, "");
+const at = (path) => BASE + String(path).replace(/^\/+/, "");
+
+// The secret, kept by where the page is. Every machine under /n/ is reached
+// through one hub, and signing in there is signing in to the hub
+// (ApiServer::relayToNode), so they all share one secret: signed in once,
+// signed in on every machine. Any other prefix -- a proxy of somebody's own
+// putting two daemons under one domain -- is a daemon of its own, kept apart.
+const KEY = BASE === "/" ? "rb.token"
+  : BASE.startsWith("/n/") ? "rb.token:/n/"
+  : "rb.token:" + BASE;
 const THEME_KEY = "rb.theme";
 
-let secret = localStorage.getItem(KEY) || "";
+// Under a hub with nothing kept yet: the hub's own page at the root may have
+// been signed in to already, with the same secret.
+let secret = localStorage.getItem(KEY) ||
+  (BASE.startsWith("/n/") ? localStorage.getItem("rb.token") || "" : "");
 let tab = "remotes";
 // Whether the box on screen was opened by an address, and so goes with it.
 let routedBox = false;
@@ -122,6 +139,11 @@ function startTheme() {
 // ---- talking to the daemon ------------------------------------------------
 
 async function api(method, path, body, signal) {
+  return apiTo(at("api/v1" + path), method, body, signal);
+}
+
+// The same, to an address given whole: the hub's own, for one (hubApi()).
+async function apiTo(url, method, body, signal) {
   const options = { method: method, headers: {} };
   // Dropped when asked: the daemon stops what it was doing for whoever goes.
   if (signal) options.signal = signal;
@@ -133,7 +155,7 @@ async function api(method, path, body, signal) {
     options.body = JSON.stringify(body);
   }
 
-  const response = await fetch("/api/v1" + path, options);
+  const response = await fetch(url, options);
   const text = await response.text();
 
   let data = null;
@@ -203,7 +225,7 @@ function t(text) {
 
 async function startLanguage() {
   try {
-    const answer = await fetch("/api/v1/languages");
+    const answer = await fetch(at("api/v1/languages"));
     i18n.available = answer.ok ? await answer.json() : [];
   } catch (e) {
     i18n.available = [];
@@ -217,7 +239,7 @@ async function startLanguage() {
   }
   if (wanted !== "en" && names.includes(wanted)) {
     try {
-      const answer = await fetch("/i18n/" + encodeURIComponent(wanted) + ".json");
+      const answer = await fetch(at("i18n/" + encodeURIComponent(wanted) + ".json"));
       if (answer.ok) {
         i18n.words = await answer.json();
         i18n.language = wanted;
@@ -377,7 +399,7 @@ function setLive(on) {
 async function listen() {
   for (;;) {
     try {
-      const response = await fetch("/api/v1/events", {
+      const response = await fetch(at("api/v1/events"), {
         headers: { "Authorization": "Bearer " + secret },
       });
       if (response.status === 401) {
@@ -1318,7 +1340,7 @@ $("tab-history").addEventListener("click", (event) => {
 function remoteIcon(type) {
   const dark = document.documentElement.getAttribute("data-theme") !== "light";
   const name = String(type || "unknown").toLowerCase().replace(/[^a-z0-9]+/g, "_");
-  return "/icons/remote/" + name + (dark ? "_inv" : "") + ".png";
+  return at("icons/remote/" + name + (dark ? "_inv" : "") + ".png");
 }
 
 function drawRemotes() {
@@ -1944,7 +1966,7 @@ async function viewFile(entry) {
   forgetViewed();
   let response;
   try {
-    response = await fetch("/api/v1" + remoteUrl("cat") + "?path=" + encodeURIComponent(entry.path),
+    response = await fetch(at("api/v1" + remoteUrl("cat")) + "?path=" + encodeURIComponent(entry.path),
                            { headers: secret ? { Authorization: "Bearer " + secret } : {} });
   } catch (e) {
     showResult(title, '<p class="error">could not reach the daemon</p>');
@@ -2364,7 +2386,7 @@ async function drawApi() {
     }
   }
 
-  const origin = location.origin;
+  const origin = location.origin + BASE.replace(/\/$/, "");
   const parts = [
     '<div class="api-head">' +
       "<p>Everything the page does, another program can do the same way. " +
@@ -2372,7 +2394,7 @@ async function drawApi() {
       "<code>Authorization: Bearer &lt;token or session&gt;</code>. The token " +
       "is printed when the daemon starts and kept in its settings; a session " +
       "comes from <code>POST /api/v1/login</code>.</p>" +
-      '<p><a href="/api/v1/openapi.json" target="_blank" rel="noopener">openapi.json</a> ' +
+      '<p><a href="' + esc(at("api/v1/openapi.json")) + '" target="_blank" rel="noopener">openapi.json</a> ' +
       '<span class="muted">— OpenAPI ' + esc(apiSpec.openapi || "") +
       ", for Swagger, Postman, a generated client · " + esc(origin) + "</span></p>" +
       '<div id="api-keys" class="api-keys"></div>' +
@@ -2751,6 +2773,278 @@ $("tab-api").addEventListener("click", async (event) => {
   } catch (e) {
     out.textContent = "could not reach the daemon";
   }
+});
+
+// ---- machines: this one as a hub (H3) --------------------------------------
+//
+// A hub hands other machines' pages on under /n/<id>/ (ApiServer::relayToNode).
+// Whichever machine this page came from, the hub is the one at the root of
+// this address, and the list of machines is its: asked there, with the same
+// secret, which is the hub's. A page under some other prefix -- a proxy of
+// somebody's own -- has no hub, and no Machines tab.
+
+const UNDER_HUB = BASE === "/" || BASE.startsWith("/n/");
+// The machine this page is: "" for the hub itself (also /n/local/).
+const HERE = BASE.startsWith("/n/") && BASE !== "/n/local/" ? BASE.split("/")[2] : "";
+let machines = null; // the hub's list, once it has said; null: not an administrator, or no hub
+
+async function hubApi(method, path, body, signal) {
+  return apiTo("/api/v1" + path, method, body, signal);
+}
+
+// Where a machine's page and API are, from the root of this address.
+const machineBase = (id) => (id ? "/n/" + encodeURIComponent(id) + "/" : "/");
+
+async function loadMachines() {
+  if (!UNDER_HUB) return;
+  const answer = await hubApi("GET", "/nodes").catch(() => null);
+  machines = answer && answer.status === 200 ? answer.data || [] : null;
+  // The tab for an administrator of the hub: one with nothing added yet is
+  // where the first one is added.
+  document.querySelector('#tabs button[data-tab="machines"]').classList.toggle("hidden", machines === null);
+  const pick = $("machine");
+  if (!machines || !machines.length) {
+    pick.classList.add("hidden");
+    return;
+  }
+  pick.innerHTML = '<option value="">This machine (hub)</option>' + machines.map((m) =>
+    '<option value="' + esc(m.id) + '">' + esc(m.name || m.id) + "</option>").join("");
+  pick.value = HERE;
+  pick.classList.remove("hidden");
+}
+
+$("machine").addEventListener("change", (event) => {
+  // The same tab on the other machine; a folder of this one means nothing there.
+  location.href = machineBase(event.target.value) + "#/" + tab;
+});
+
+// One machine's state, from its own /system, through the hub. Three seconds:
+// one that is off says nothing, and the others are not kept waiting for it.
+async function machineState(id) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 3000);
+  try {
+    const answer = await apiTo(machineBase(id) + "api/v1/system", "GET", undefined, stop.signal);
+    if (answer.status !== 200) return { off: reasonFrom(answer) };
+    return { system: answer.data };
+  } catch (e) {
+    return { off: stop.signal.aborted ? "no answer in 3 seconds" : "could not reach it" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function machineStateText(state) {
+  if (state.off) return '<span class="tag error">offline</span> <span class="muted">' + esc(state.off) + "</span>";
+  const s = state.system;
+  const parts = [s.transferring ? s.transferring + " moving · " + bytes(s.speed || 0) + "/s"
+                                : (s.runningJobs ? s.runningJobs + " running" : "idle")];
+  if (s.queued) parts.push(s.queued + " queued" + (s.queueRunning ? "" : " (paused)"));
+  if (!s.schedulerRunning) parts.push("scheduler paused");
+  return '<span class="tag finished">online</span> ' + esc(parts.join(" · ")) +
+    '<div class="muted small">rclone ' + esc(s.rcloneVersion || "?") + "</div>";
+}
+
+async function drawMachines(editing) {
+  const box = $("tab-machines");
+  if (!box) return;
+  await loadMachines();
+  if (machines === null) {
+    box.innerHTML = '<p class="muted">Machines are managed by an administrator of the hub.</p>';
+    return;
+  }
+  const shown = machines.find((m) => m.id === editing) || null;
+  const all = [{ id: "", name: "This machine (hub)", url: location.origin }].concat(machines);
+  // A card for each, with a picture of its window where it has one: what a
+  // remote-desktop program's front page looks like. The picture opens its
+  // desktop where there is one, its web page otherwise.
+  const cards = all.map((m) =>
+    '<div class="machine-card' + (m.id === HERE ? " here" : "") + '" data-machine-row="' + esc(m.id) + '">' +
+      '<button type="button" class="machine-shot" data-machine-go="' + esc(m.id) + '" title="' +
+        (m.desktopPath ? "open its desktop" : "open its web page") + '">' +
+        '<img alt="" class="hidden" data-machine-shot="' + esc(m.id) + '">' +
+        '<span class="machine-noshot muted" data-machine-noshot="' + esc(m.id) + '">' +
+          (m.desktopPath ? "desktop" : "web page") + "</span>" +
+      "</button>" +
+      '<div class="machine-info">' +
+        "<b>" + esc(m.name || m.id) + "</b>" + (m.id === HERE ? ' <span class="tag scope">this page</span>' : "") +
+        '<div class="muted small">' + esc(m.url) + "</div>" +
+        '<div data-machine-state="' + esc(m.id) + '"><span class="muted">asking…</span></div>' +
+      "</div>" +
+      '<div class="machine-actions">' +
+        (m.desktopPath
+          ? '<button class="small" data-machine-desktop="' + esc(m.id) + '" title="its window, as its selkies streams it">Desktop</button> '
+          : "") +
+        '<button class="' + (m.desktopPath ? "ghost " : "") + 'small" data-machine-open="' + esc(m.id) + '">Web page</button> ' +
+        (m.id
+          ? '<button class="ghost small" data-machine-test="' + esc(m.id) + '">Test</button> ' +
+            '<button class="ghost small" data-machine-edit="' + esc(m.id) + '">Change</button> ' +
+            '<button class="danger small" data-machine-drop="' + esc(m.id) + '" data-machine-name="' +
+              esc(m.name || m.id) + '">Remove</button>'
+          : "") +
+      "</div>" +
+    "</div>");
+
+  box.innerHTML =
+    '<div class="api-keys">' +
+    "<h3>Machines</h3>" +
+    '<p class="muted">Other machines running Rclone Browser, opened from here with this page\'s sign-in: ' +
+    "each keeps its own transfers, files and history, and this one only hands its page on " +
+    "(<code>/n/&lt;id&gt;/</code>). Only an administrator of this machine gets through.</p>" +
+    '<div class="machine-grid">' + cards.join("") + "</div>" +
+    '<p><button type="button" class="ghost small" id="machines-refresh">Ask again</button></p>' +
+    "</div>" +
+    '<div class="api-keys">' +
+    "<h3>" + (shown ? "Change " + esc(shown.name || shown.id) : "Add a machine") + "</h3>" +
+    '<p class="muted">The key: on that machine, the <b>API</b> tab, Keys for other programs, ' +
+    "one with the level <b>admin</b>. The address: where its page opens, " +
+    "e.g. <code>http://saltbox.tailnet.ts.net:19999</code>, nothing after. " +
+    "The desktop address (optional): where its window is streamed (selkies), " +
+    "e.g. <code>http://saltbox.tailnet.ts.net:3000</code>; empty for one without a window.</p>" +
+    '<form id="machine-form" class="key-form">' +
+      (shown ? "" : '<input id="machine-id" type="text" placeholder="id in the address: saltbox" maxlength="32" ' +
+        'pattern="[a-z0-9][a-z0-9\\-]*" spellcheck="false">') +
+      '<input id="machine-name" type="text" placeholder="name shown (optional)" maxlength="40" value="' +
+        esc(shown ? shown.name : "") + '">' +
+      '<input id="machine-url" type="url" placeholder="http://host:19999" spellcheck="false" value="' +
+        esc(shown ? shown.url : "") + '">' +
+      '<input id="machine-desktop" type="url" placeholder="desktop: http://host:3000 (optional)" spellcheck="false" value="' +
+        esc(shown ? shown.desktop || "" : "") + '">' +
+      '<input id="machine-key" type="password" autocomplete="new-password" placeholder="' +
+        (shown ? "key: kept unless changed" : "its admin key") + '">' +
+      '<button type="submit" class="small">' + (shown ? "Save" : "Add") + "</button>" +
+      (shown ? ' <button type="button" class="ghost small" id="machine-cancel">Cancel</button>' : "") +
+    "</form>" +
+    '<p id="machine-error" class="error"></p>' +
+    "</div>";
+
+  $("machine-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const body = { name: $("machine-name").value, url: $("machine-url").value, key: $("machine-key").value,
+                   desktop: $("machine-desktop").value.trim() };
+    if (!shown) body.id = $("machine-id").value.trim();
+    const result = shown
+      ? await hubApi("PUT", "/nodes/" + encodeURIComponent(shown.id), body)
+      : await hubApi("POST", "/nodes", body);
+    if (result.status !== 200 && result.status !== 201) {
+      $("machine-error").textContent = reasonFrom(result);
+      return;
+    }
+    toast(shown ? "machine changed" : "machine added");
+    drawMachines();
+  });
+  if (shown) $("machine-cancel").addEventListener("click", () => drawMachines());
+  fillMachineStates(all);
+  fillMachineShots(all);
+}
+
+// Each machine's window as it is now, through the hub, every ten seconds
+// while the page is shown. A picture, not a stream: a few kilobytes now and
+// then rather than every machine streaming at once.
+let shotTimer = null;
+const shotUrls = {};
+async function machineShot(id) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 5000);
+  try {
+    const response = await fetch(machineBase(id) + "api/v1/screen",
+      { headers: secret ? { Authorization: "Bearer " + secret } : {}, signal: stop.signal });
+    if (!response.ok) return null;
+    return URL.createObjectURL(await response.blob());
+  } catch (e) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function fillMachineShots(all) {
+  clearTimeout(shotTimer);
+  const box = $("tab-machines");
+  for (const m of all) {
+    machineShot(m.id).then((url) => {
+      const img = box.querySelector('[data-machine-shot="' + CSS.escape(m.id) + '"]');
+      const none = box.querySelector('[data-machine-noshot="' + CSS.escape(m.id) + '"]');
+      if (!img) { if (url) URL.revokeObjectURL(url); return; }
+      if (url) {
+        if (shotUrls[m.id]) URL.revokeObjectURL(shotUrls[m.id]);
+        shotUrls[m.id] = url;
+        img.src = url;
+      }
+      img.classList.toggle("hidden", !url);
+      if (none) none.classList.toggle("hidden", !!url);
+      img.dataset.asked = url ? "picture" : "none"; // asked, and what came back
+    });
+  }
+  shotTimer = setTimeout(() => {
+    if (tab === "machines" && !document.hidden && machines) fillMachineShots(all);
+  }, 10000);
+}
+
+// Every machine asked at once; each row filled as its answer comes.
+function fillMachineStates(all) {
+  for (const m of all) {
+    machineState(m.id).then((state) => {
+      const cell = $("tab-machines").querySelector('[data-machine-state="' + CSS.escape(m.id) + '"]');
+      if (cell) cell.innerHTML = machineStateText(state);
+    });
+  }
+}
+
+$("tab-machines").addEventListener("click", async (event) => {
+  if (event.target.id === "machines-refresh") return drawMachines();
+  const button = event.target.closest(
+    "button[data-machine-go],button[data-machine-open],button[data-machine-desktop],button[data-machine-test],button[data-machine-edit],button[data-machine-drop]");
+  if (!button) return;
+  const d = button.dataset;
+  if (d.machineGo !== undefined) {
+    const m = (machines || []).find((x) => x.id === d.machineGo);
+    if (m && m.desktopPath) {
+      const other = $("tab-machines").querySelector('button[data-machine-desktop="' + CSS.escape(m.id) + '"]');
+      if (other) other.click();
+      return;
+    }
+    location.href = machineBase(d.machineGo) + "#/jobs";
+    return;
+  }
+  if (d.machineDesktop) {
+    // A pass first (an HttpOnly cookie this page cannot read), then the
+    // window in a tab of its own. The tab is opened now, while the click
+    // still counts as one, and sent on once the pass is there.
+    const opened = window.open("about:blank", "_blank");
+    const answer = await hubApi("POST", "/nodes/" + encodeURIComponent(d.machineDesktop) + "/desktop", {}).catch(() => null);
+    if (!answer || answer.status !== 200) {
+      if (opened) opened.close();
+      toast(answer ? reasonFrom(answer) : "could not reach the hub");
+      return;
+    }
+    const path = answer.data.path || machineBase(d.machineDesktop) + "desktop/";
+    if (opened) {
+      opened.opener = null;
+      opened.location.href = path;
+    } else {
+      location.href = path;
+    }
+    return;
+  }
+  if (d.machineOpen !== undefined) {
+    location.href = machineBase(d.machineOpen) + "#/jobs";
+    return;
+  }
+  if (d.machineEdit) return drawMachines(d.machineEdit);
+  if (d.machineDrop) {
+    if (!await askYes("Stop reaching \"" + d.machineName + "\" from here?\n\n" +
+                      "Its address and key are forgotten here. Nothing on that machine changes.")) return;
+    const answer = await hubApi("DELETE", "/nodes/" + encodeURIComponent(d.machineDrop)).catch(() => null);
+    if (!answer || answer.status !== 200) toast(answer ? reasonFrom(answer) : "could not reach the hub");
+    drawMachines();
+    return;
+  }
+  button.disabled = true;
+  const answer = await hubApi("POST", "/nodes/" + encodeURIComponent(d.machineTest) + "/test", {}).catch(() => null);
+  button.disabled = false;
+  toast(!answer ? "could not reach the hub"
+    : answer.status === 200 ? "it answered: rclone " + ((answer.data.system || {}).rcloneVersion || "?")
+    : reasonFrom(answer));
 });
 
 // ---- the transfer form ------------------------------------------------------
@@ -4000,7 +4294,7 @@ function drawUploads() {
 function sendOne(u) {
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/v1/remotes/" + encodeURIComponent(u.remote) + "/receive?path=" +
+    xhr.open("POST", at("api/v1/remotes/" + encodeURIComponent(u.remote) + "/receive") + "?path=" +
              encodeURIComponent(u.folder) + "&name=" + encodeURIComponent(u.file.name));
     if (secret) xhr.setRequestHeader("Authorization", "Bearer " + secret);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
@@ -4455,7 +4749,7 @@ $("remote-form").addEventListener("submit", async (event) => {
 // The address is one of this same server's, so wherever the page can be
 // reached the stream can be, with no second port to open.
 
-const streamUrl = (path) => location.origin + path;
+const streamUrl = (path) => location.origin + at(path);
 
 const MEDIA = /\.(mkv|mp4|m4v|avi|mov|webm|ts|m2ts|wmv|flv|mpg|mpeg|mp3|flac|m4a|aac|ogg|opus|wav)$/i;
 
@@ -4591,7 +4885,7 @@ async function streamItems(remote, folder, path) {
 async function streamReady(path) {
   for (let tries = 0; tries < 30; ++tries) {
     try {
-      const answer = await fetch(path, { method: "HEAD" });
+      const answer = await fetch(at(path), { method: "HEAD" });
       if (answer.status !== 502) return;
     } catch (e) { /* tried again */ }
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -4701,7 +4995,7 @@ $("remote-export").addEventListener("click", () => {
     let response;
     try {
       response = await fetch(
-        "/api/v1/remotes/" + encodeURIComponent(browsing.remote) + "/export" +
+        at("api/v1/remotes/" + encodeURIComponent(browsing.remote) + "/export") +
           "?path=" + encodeURIComponent(path) + "&format=" + format +
           "&maxDepth=" + encodeURIComponent($("export-depth").value || "0"),
         { headers: { "Authorization": "Bearer " + secret } });
@@ -5005,6 +5299,7 @@ function showTab(name) {
   tab = name;
   if (tab === "api") drawApi();
   if (tab === "settings") drawSettings();
+  if (tab === "machines") drawMachines();
   // The tab bar's own buttons: the transfer form has a bar of its own.
   for (const b of document.querySelectorAll("#tabs button")) {
     b.classList.toggle("on", b.dataset.tab === tab);
@@ -5021,7 +5316,7 @@ function showTab(name) {
 // so a place can be kept, sent, opened in another tab and gone back to, and
 // the browser's Back and Forward walk the tabs and folders as they were seen.
 
-const TABS = ["remotes", "jobs", "queue", "tasks", "schedules", "history", "settings", "api"];
+const TABS = ["remotes", "jobs", "queue", "tasks", "schedules", "history", "settings", "machines", "api"];
 
 function remotesAddress() {
   const parts = ["remotes", browsing.remote].concat(browsing.path ? browsing.path.split("/") : []);
@@ -5066,7 +5361,16 @@ window.addEventListener("popstate", route);
 function start() {
   $("gate").classList.add("hidden");
   $("app").classList.remove("hidden");
-  refresh().then(route, route);
+  // The hub's front page is its machines, once there are any: opened at
+  // its root with no place asked for, that is where it starts (H5).
+  const machinesKnown = loadMachines();
+  const firstPlace = () => {
+    if (BASE === "/" && !location.hash.replace(/^#\/?/, "") && machines && machines.length) {
+      setAddress("#/machines");
+    }
+    route();
+  };
+  refresh().then(() => machinesKnown, () => machinesKnown).then(firstPlace, firstPlace);
   listen();
 
   // Slowly, for the things no event announces: the next run of a schedule

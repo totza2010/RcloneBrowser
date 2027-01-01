@@ -38,6 +38,7 @@ const char *const kRemotes = "Remotes";
 const char *const kLocal = "This machine";
 const char *const kStreams = "Streams";
 const char *const kWebhooks = "Webhooks";
+const char *const kNodes = "Other machines";
 
 const char *const kTaskBody =
     R"({"type":"upload","name":"nightly","source":"/media/films","dest":"gdrive:films","operation":"sync","syncTiming":"after","compare":"checksum","transfers":"4","bandwidth":"2M","excluded":"*.tmp\n*.part","extra":"--fast-list"})";
@@ -559,6 +560,49 @@ QList<Route> build() {
       r("DELETE", "/api/v1/keys/{id}", kSignIn, "Take a key back",
         "From the next request on, it opens nothing.", "", "",
         "200: taken back; 404: no such key"),
+
+      // ---- other machines: this one as a hub -------------------------------
+      r("GET", "/api/v1/nodes", kNodes, "The other machines reached through this one",
+        "Each is opened at /n/<id>/ here: its own page and API, handed on with "
+        "its key. Never the key itself: hasKey says whether there is one. "
+        "/n/local/ is this machine, reached the same way.",
+        "", "", "200: the machines"),
+      r("POST", "/api/v1/nodes", kNodes, "Reach another machine through this one",
+        "id goes in the address (lower-case letters, digits, '-'). url is "
+        "http(s)://host:port of that machine's API, nothing after. key is an "
+        "admin key made on that machine; it is kept sealed and never shown "
+        "again. Only administrators of this machine get through to it. "
+        "desktop (optional) is http(s)://host:port of its selkies, which is "
+        "then opened at /n/<id>/desktop/.",
+        "", R"({"id":"saltbox","name":"Saltbox","url":"http://saltbox.example.ts.net:19999","key":"rb_..."})",
+        "201: added; 400: an id taken or unfit, an address that is not one, "
+        "or no key"),
+      r("PUT", "/api/v1/nodes/{id}", kNodes, "Change a machine's name, address or key",
+        "What is left out or empty stays as it is; desktop given empty is "
+        "forgotten.", "",
+        R"({"name":"Saltbox","url":"http://saltbox.example.ts.net:19999"})",
+        "200: changed; 400: an address that is not one; 404: no such machine"),
+      r("DELETE", "/api/v1/nodes/{id}", kNodes, "Stop reaching a machine",
+        "Forgets its address and key. Nothing on the machine changes.", "", "",
+        "200: forgotten; 404: no such machine"),
+      r("POST", "/api/v1/nodes/{id}/test", kNodes, "Whether a machine answers",
+        "Asks its /api/v1/system with its key, and says what came back within "
+        "five seconds.", "", "",
+        "200: it answered (system); 502: it did not, or refused the key; "
+        "404: no such machine"),
+      r("GET", "/api/v1/screen", kNodes, "A picture of this machine's window",
+        "JPEG (PNG where Qt has no JPEG), at most 640 pixels wide, of the window as it is now: what a hub's "
+        "front page shows on each machine's card. 404 where there is no window "
+        "(the daemon, the web-only image).", "", "",
+        "200: the picture; 404: no window"),
+      r("POST", "/api/v1/nodes/{id}/desktop", kNodes, "A pass to a machine's desktop",
+        "Sets an HttpOnly cookie (rb_desktop, Path=/n/, SameSite=Strict, twelve "
+        "hours, kept in memory only) that opens /n/<id>/desktop/ here: that "
+        "machine's window as its selkies streams it, websocket and all. A "
+        "browser cannot put a header on a page or a websocket it opens, so the "
+        "window is let through on this pass rather than a token.", "", "",
+        "200: the pass is in the cookie (path); 404: no such machine, or no "
+        "desktop address set for it"),
   };
 }
 
@@ -575,6 +619,8 @@ QString scopeOf(const Route &route) {
     // with the secrets taken out.
     // The webhooks too: an address can carry a token of whoever receives it.
     return route.path.startsWith(QLatin1String("/api/v1/keys")) ||
+                   route.path.startsWith(QLatin1String("/api/v1/nodes")) ||
+                   route.path == QLatin1String("/api/v1/screen") ||
                    route.path.startsWith(QLatin1String("/api/v1/webhooks")) ||
                    route.path == QLatin1String("/api/v1/settings") ||
                    route.path == QLatin1String("/api/v1/remotes/{name}/config")
@@ -620,7 +666,13 @@ QString scopeOf(const Route &route) {
       QStringLiteral("PUT /api/v1/webhooks/{id}"),
       QStringLiteral("DELETE /api/v1/webhooks/{id}"),
       QStringLiteral("POST /api/v1/webhooks/{id}/test"),
-      QStringLiteral("DELETE /api/v1/remotes/{name}")};
+      QStringLiteral("DELETE /api/v1/remotes/{name}"),
+      // Another machine's key: whoever holds it can do anything there.
+      QStringLiteral("POST /api/v1/nodes"),
+      QStringLiteral("PUT /api/v1/nodes/{id}"),
+      QStringLiteral("DELETE /api/v1/nodes/{id}"),
+      QStringLiteral("POST /api/v1/nodes/{id}/test"),
+      QStringLiteral("POST /api/v1/nodes/{id}/desktop")};
 
   const QString key = route.method + QLatin1Char(' ') + route.path;
   if (admin.contains(key)) {

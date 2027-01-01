@@ -61,6 +61,7 @@ set(CORE_SOURCE
   api_server.cpp
   api_routes.cpp
   api_auth.cpp
+  hub_nodes.cpp
   shutdown_signal.cpp
   remote_registry.cpp
   remote_ops.cpp
@@ -110,6 +111,7 @@ set(CORE_HEADER
   api_server.h
   api_routes.h
   api_auth.h
+  hub_nodes.h
   shutdown_signal.h
   remote_registry.h
   remote_ops.h
@@ -167,6 +169,10 @@ add_library(rbcore STATIC ${CORE_SOURCE} ${CORE_HEADER} ${CORE_RESOURCE})
 # Qt6::Sql is not a GUI module, so the contract above still holds: it brings
 # in the SQLite driver and nothing that needs a screen. See docs/PLAN.md 6.8.
 target_link_libraries(rbcore PUBLIC Qt6::Core Qt6::Network Qt6::Sql)
+# The hub keeps other machines' keys sealed for this user (hub_nodes.cpp).
+if(WIN32)
+  target_link_libraries(rbcore PRIVATE crypt32)
+endif()
 target_include_directories(rbcore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_precompile_headers(rbcore PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/pch_core.h")
 

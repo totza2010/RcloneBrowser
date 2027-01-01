@@ -1865,6 +1865,304 @@ def check_phone(page, watch, ctx):
 
 # ---- around it ------------------------------------------------------------------
 
+PREFIX = "/n/test/"
+
+
+def check_machines(page, watch, api, ctx):
+    """H3: the hub's Machines tab and the machine picker. Two machines are
+    added for it: this program itself under another name, which answers, and
+    a port nothing listens on, which does not. Nothing else is asked."""
+    port = 19999 if ctx.get("container") else urllib.parse.urlsplit(ctx["base"]).port
+    for node in ({"id": "ui-self", "name": "UI self", "url": "http://127.0.0.1:%s" % port, "key": api.token},
+                 {"id": "ui-off", "name": "UI off", "url": "http://127.0.0.1:9", "key": "nothing"}):
+        api.call("DELETE", "/nodes/" + node["id"])
+        st, _, _ = api.post("/nodes", node)
+        if st != 201:
+            return say("fail", "Machines (H3)", "could not add %s: %s" % (node["id"], st))
+        ctx.setdefault("nodes", []).append(node["id"])
+
+    def overview():
+        page.goto(ctx["base"] + "/#/machines")
+        page.wait_for_selector("#tab-machines.on .machine-grid", timeout=10000)
+        assert shown(page, '#tabs button[data-tab="machines"]'), "no Machines tab for an administrator"
+        state = lambda m: '[data-machine-state="%s"]' % m
+        page.wait_for_selector(state("ui-self") + " .tag.finished", timeout=8000)
+        page.wait_for_selector(state("ui-off") + " .tag.error", timeout=8000)
+        page.wait_for_selector(state("") + " .tag.finished", timeout=8000)
+        return "hub and UI self online · UI off: " + page.locator(state("ui-off")).inner_text().replace("\n", " ")
+    step(page, watch, "Machines: every machine with its state, the one that is off as offline (H3)", overview,
+         allowed={("GET", "/n/ui-off/")})
+
+    def front_page():
+        # H5: the hub opened at its root, with no place asked for, starts on
+        # its machines; each card has a picture of the window where there is
+        # one (the image with the window), a word where there is none (Lite).
+        page.goto(ctx["base"] + "/")
+        page.wait_for_url("**/#/machines", timeout=10000)
+        page.wait_for_selector("#tab-machines.on .machine-card[data-machine-row=ui-self]", timeout=10000)
+        page.wait_for_function(
+            """() => { const i = document.querySelector('[data-machine-shot="ui-self"]');
+                     return i && i.dataset.asked &&
+                            (i.dataset.asked === 'none' || i.naturalWidth > 0); }""",
+            timeout=15000)
+        shot = page.evaluate("""() => { const i = document.querySelector('[data-machine-shot="ui-self"]');
+                                         return i.classList.contains('hidden') ? 0 : i.naturalWidth; }""")
+        off = page.locator('[data-machine-shot="ui-off"]').get_attribute("class") or ""
+        assert "hidden" in off, "a machine that is off has a picture"
+        cards = page.locator(".machine-card").count()
+        return "%d cards · UI self: %s · UI off: no picture" % (
+            cards, "picture %dpx wide" % shot if shot else "no window (web only), a word instead")
+    step(page, watch, "Machines: the hub's front page is a card for each machine (H5)", front_page,
+         allowed={("GET", "/n/ui-off/"), ("GET", "/api/v1/screen")})
+
+    def picker():
+        options = page.locator("#machine option").all_inner_texts()
+        assert shown(page, "#machine"), "no machine picker in the header"
+        assert "UI self" in options and "UI off" in options, "picker offers %s" % options
+        page.select_option("#machine", "ui-self")
+        page.wait_for_url("**/n/ui-self/#/machines", timeout=10000)
+        page.wait_for_selector("#app:not(.hidden)", timeout=WAIT)
+        assert not shown(page, "#gate"), "asked to sign in again on the other machine"
+        page.wait_for_selector("#tab-machines.on .machine-grid", timeout=10000)
+        assert page.input_value("#machine") == "ui-self", "the picker says %r" % page.input_value("#machine")
+        assert page.locator(".machine-card.here[data-machine-row=ui-self]").count() == 1, "this page's card is not marked"
+        page.select_option("#machine", "")
+        page.wait_for_url(ctx["base"] + "/#/machines", timeout=10000)
+        page.wait_for_selector("#app:not(.hidden)", timeout=WAIT)
+        return "%s · to UI self and back, signed in" % ", ".join(options)
+    step(page, watch, "Machines: the picker opens the same tab on another machine (H3)", picker,
+         allowed={("GET", "/n/ui-off/")})
+
+    def add_and_remove():
+        page.wait_for_selector("#machine-form", timeout=10000)
+        page.fill("#machine-id", "ui-added")
+        page.fill("#machine-url", "http://127.0.0.1:%s" % port)
+        page.fill("#machine-key", api.token)
+        page.locator("#machine-form button[type=submit]").click()
+        ctx["nodes"].append("ui-added")
+        page.wait_for_selector('[data-machine-state="ui-added"] .tag.finished', timeout=10000)
+        assert api.token not in page.content(), "the key is on the page"
+        test = page.locator('button[data-machine-test="ui-added"]')
+        test.click()
+        try:
+            page.wait_for_function(
+                "() => document.querySelector('#toast').textContent.includes('it answered')", timeout=10000)
+        except PlaywrightTimeout:
+            pass
+        said = page.locator("#toast").inner_text()
+        assert "it answered" in said, "Test said %r" % said
+        drop = page.locator('button[data-machine-drop="ui-added"]')
+        drop.click()
+        answer(page, "Stop reaching", yes=False)
+        page.wait_for_timeout(300)
+        assert drop.count() == 1, "gone after Cancel"
+        drop.click()
+        answer(page, "Stop reaching")
+        drop.wait_for(state="detached", timeout=10000)
+        return "added and online · Test: %s · Cancel kept it, Yes removed it" % said
+    step(page, watch, "Machines: add, test and remove one (H3)", add_and_remove, allowed={("GET", "/n/ui-off/")}, toast_ok=True)
+
+    def desktop():
+        # H4. This program itself stands in for the machine's selkies: what
+        # is checked is the door and the pass, not what the window draws.
+        st, _, _ = api.call("PUT", "/nodes/ui-self", {"desktop": "http://127.0.0.1:%s" % port})
+        assert st == 200, "could not set a desktop address: %s" % st
+        page.goto(ctx["base"] + "/#/machines")
+        page.wait_for_selector('button[data-machine-desktop="ui-self"]', timeout=10000)
+        assert page.locator('button[data-machine-desktop="ui-off"]').count() == 0, "a Desktop button with no address"
+        with page.expect_popup(timeout=10000) as opened:
+            page.locator('button[data-machine-desktop="ui-self"]').click()
+        tab = opened.value
+        tab.wait_for_url("**/n/ui-self/desktop/", timeout=10000)
+        status = tab.evaluate("() => performance.getEntriesByType('navigation')[0].responseStatus")
+        tab.close()
+        assert status == 200, "the desktop answered %s" % status
+        assert "rb_desktop" not in page.evaluate("() => document.cookie"), "the page's script can read the pass"
+        # Without the pass: refused, and the machine not asked.
+        other = page.context.browser.new_context()
+        try:
+            bare = other.new_page().goto(ctx["base"] + "/n/ui-self/desktop/")
+            refused = bare.status
+        finally:
+            other.close()
+        assert refused == 401, "without a pass the desktop answered %s" % refused
+        return "Desktop opened /n/ui-self/desktop/ (200) · the pass is HttpOnly · without it 401"
+    step(page, watch, "Machines: Desktop opens the machine's window with a pass (H4)", desktop,
+         allowed={("GET", "/n/ui-off/"), ("GET", "/n/ui-self/desktop/")})
+
+    def read_key_sees_none():
+        st, made, _ = api.post("/keys", {"name": "ui machines", "scope": "control"})
+        assert st == 201, "no key made: %s" % st
+        try:
+            other = page.context.browser.new_context()
+            other.add_init_script("localStorage.setItem('rb.token', %r)" % made["key"])
+            second = other.new_page()
+            second.goto(ctx["base"] + "/#/remotes")
+            second.wait_for_selector("#app:not(.hidden)", timeout=WAIT)
+            second.wait_for_timeout(1500)
+            assert not shown(second, '#tabs button[data-tab="machines"]'), "a control key sees Machines"
+            assert not shown(second, "#machine"), "a control key sees the picker"
+            other.close()
+        finally:
+            api.call("DELETE", "/keys/" + made["id"])
+        return "no Machines tab and no picker for a control key"
+    step(page, watch, "Machines: only for an administrator (H3)", read_key_sees_none)
+
+
+def start_prefix_proxy(base, served):
+    """What a hub does to a daemon's page (docs/WEB-API-PLAN.md H1, H2):
+    the same page, at http://127.0.0.1:<port>/n/test/. Asked under the
+    prefix, it is asked of the daemon without it, answered as it comes (the
+    event stream never ends). Anything asked outside the prefix is answered
+    404 and written down: the page built an address from the root.
+    served: the page's own files from disk (--from-source), by path."""
+    import http.client
+    import http.server
+    import threading
+
+    target = urllib.parse.urlparse(base)
+    outside = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def _pass(self):
+            path = self.path
+            if path == "/favicon.ico":
+                # The browser's own, asked of every site's root whatever the
+                # page says.
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            hubs_own = path.split("?")[0] == "/api/v1/nodes"
+            # The hub's own list, which a page under /n/ asks at the root on
+            # purpose (H3): the daemon behind stands in for the hub.
+            if not path.startswith(PREFIX) and not hubs_own:
+                outside.append("%s %s" % (self.command, path.split("?")[0]))
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            rest = path if hubs_own else "/" + path[len(PREFIX):]
+            if rest.split("?")[0] in served:
+                with open(served[rest.split("?")[0]], "rb") as f:
+                    body = f.read()
+                kind = {".html": "text/html; charset=utf-8", ".js": "application/javascript",
+                        ".css": "text/css"}[os.path.splitext(served[rest.split("?")[0]])[1]]
+                self.send_response(200)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else None
+            headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection")}
+            upstream = http.client.HTTPConnection(target.hostname, target.port, timeout=600)
+            upstream.request(self.command, rest, body=body, headers=headers)
+            answer = upstream.getresponse()
+            self.send_response(answer.status)
+            for k, v in answer.getheaders():
+                if k.lower() not in ("transfer-encoding", "connection", "content-length"):
+                    self.send_header(k, v)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            try:
+                while True:
+                    piece = answer.read1(65536)
+                    if not piece:
+                        break
+                    self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass   # the page went away, or reloaded
+            finally:
+                upstream.close()
+
+        do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = do_PATCH = _pass
+
+    class Server(http.server.ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            pass   # a page that reloads or goes drops its connections
+
+    server = Server(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, outside
+
+
+def check_prefix(browser, token, ctx, served):
+    """H1: the page opened under a prefix asks everything under it, keeps its
+    secret apart from the page at the root, and its event stream flows."""
+    server, outside = start_prefix_proxy(ctx["base"], served)
+    origin = "http://127.0.0.1:%d" % server.server_address[1]
+    context = browser.new_context(viewport={"width": 1366, "height": 900})
+    # Only the key every machine under /n/ shares (one hub, one sign-in): a
+    # page still reading "rb.token" would be shown the sign-in gate.
+    context.add_init_script("localStorage.setItem(%r, %r)" % ("rb.token:/n/", token))
+    page = context.new_page()
+    watch = Watch(page)
+    streams = []   # (url, status) of each event stream the page opened
+    page.on("response", lambda r: streams.append((r.url, r.status)) if r.url.endswith("/api/v1/events") else None)
+    try:
+        def opens():
+            page.goto(origin + PREFIX + "#/remotes")
+            page.wait_for_selector("#app:not(.hidden)", timeout=WAIT)
+            assert not shown(page, "#gate"), "the sign-in gate is shown: the prefix's secret was not used"
+            page.wait_for_selector("#remote-list > *", timeout=WAIT)
+            return "signed in at " + PREFIX
+        step(page, watch, "prefix: the page opens signed in under " + PREFIX, opens)
+
+        def nothing_outside():
+            for name in ("jobs", "history", "settings", "api", "remotes"):
+                page.click('#tabs button[data-tab="%s"]' % name)
+                page.wait_for_selector("#tab-%s.on" % name, timeout=5000)
+            page.wait_for_timeout(1500)
+            assert not outside, "asked outside the prefix: " + ", ".join(sorted(set(outside)))
+            icons = page.evaluate("""() => [...document.images].map(i => i.getAttribute('src'))
+                                    .filter(s => s && s.includes('icons/'))""")
+            assert all(s.startswith(PREFIX) for s in icons), "icons from the root: %s" % icons[:3]
+            return "%d icons, every tab opened, nothing asked from the root" % len(icons)
+        step(page, watch, "prefix: every address the page builds stays under it", nothing_outside)
+
+        def root_sign_in_carries():
+            # Signed in at the hub's own page and nowhere under /n/ yet: the
+            # same secret opens every machine under it.
+            other = browser.new_context(viewport={"width": 1366, "height": 900})
+            other.add_init_script("localStorage.setItem('rb.token', %r)" % token)
+            try:
+                second = other.new_page()
+                second.goto(origin + PREFIX + "#/remotes")
+                second.wait_for_selector("#app:not(.hidden)", timeout=WAIT)
+                assert not shown(second, "#gate"), "signed in at the root, asked again under " + PREFIX
+            finally:
+                other.close()
+            return "the root's sign-in opened " + PREFIX
+        step(page, watch, "prefix: signed in at the root is signed in under /n/", root_sign_in_carries)
+
+        def stream_flows():
+            # Its headers arrive only once the daemon has answered through the
+            # proxy; the stream itself stays open.
+            page.wait_for_function("() => true", timeout=1000)
+            deadline = time.time() + WAIT / 1000
+            while not streams and time.time() < deadline:
+                page.wait_for_timeout(200)
+            assert streams, "no event stream answered"
+            url, status = streams[-1]
+            assert url.startswith(origin + PREFIX), "the event stream was asked at " + url
+            assert status == 200, "the event stream was answered %d" % status
+            return "answered 200 at " + url[len(origin):]
+        step(page, watch, "prefix: the event stream answers through the proxy", stream_flows)
+    finally:
+        context.close()
+        server.shutdown()
+
+
 def set_up(api, ctx):
     path = "/remotes/%s/receive?path=%s&name=a.txt" % (ctx["remote"], urllib.parse.quote(ctx["scratch"]))
     st, body, _ = api.call("POST", path, raw=b"hello from check_ui\n")
@@ -1899,6 +2197,8 @@ def set_up(api, ctx):
 
 
 def clean_up(api, ctx):
+    for node in ctx.get("nodes", []):
+        api.call("DELETE", "/nodes/" + node)
     if ctx.get("task") and not ctx.get("task_gone"):
         for entry in (api.get("/queue")[1] or []):
             if entry.get("taskId") == ctx["task"]:
@@ -1991,6 +2291,9 @@ def main():
 
             def from_disk(route):
                 path = urllib.parse.urlparse(route.request.url).path
+                # Another machine's page through this one as a hub: it is
+                # this program too, so the same files.
+                path = re.sub(r"^/n/[a-z0-9-]+(?=/)", "", path)
                 if path not in served:
                     return route.continue_()
                 with open(served[path], "rb") as f:
@@ -2033,6 +2336,8 @@ def main():
                 ("backup", lambda: check_backup_and_schedule(page, watch, api, ctx)),
                 ("tasks", lambda: check_tasks(page, watch, api, ctx)),
                 ("phone", lambda: check_phone(page, watch, ctx)),
+                ("prefix", lambda: check_prefix(browser, token, ctx, served)),
+                ("machines", lambda: check_machines(page, watch, api, ctx)),
             ]
             only = set(filter(None, (args.only or "").split(",")))
             unknown = only - {name for name, _ in checks}

@@ -6,6 +6,8 @@
 #include "scheduler_store.h"
 #include "webhooks.h"
 #include "webhooks_dialog.h"
+#include "api_server.h"
+#include "hub_nodes.h"
 #include "database.h"
 #include "job_options.h"
 #include "job_queue.h"
@@ -924,6 +926,96 @@ private slots:
     QCOMPARE(ProgramSettings::RcloneLogLevel(), QStringLiteral("DEBUG"));
     QCOMPARE(ProgramSettings::RcloneLogLevelFlags(), QStringList{QStringLiteral("-vv")});
     QVERIFY(ProgramSettings::SetRcloneLogLevel(QStringLiteral("INFO"), nullptr));
+  }
+
+  // The picture a hub's front page shows of this machine (H5): the window,
+  // as a JPEG small enough to fetch every few seconds.
+  void theWindowGivesAPictureOfItself() {
+    const QByteArray picture = ApiServer::grabScreen();
+    QVERIFY2(picture.startsWith("\xFF\xD8") || picture.startsWith("\x89PNG"),
+             qPrintable(QStringLiteral("not a picture: %1 bytes").arg(picture.size())));
+    QImage image;
+    QVERIFY(image.loadFromData(picture));
+    QVERIFY(image.width() > 0 && image.width() <= 640);
+    QVERIFY(picture.size() < 400 * 1024);
+  }
+
+  // Preferences → Machines: the web page's Machines tab, in the window (H3).
+  // Added through its form, listed, kept with its key, and removed after Yes.
+  void machinesAreAddedAndRemovedInPreferences() {
+    auto *menuItem = mWindow->findChild<QAction *>(QStringLiteral("preferences"));
+    QVERIFY(menuItem != nullptr);
+    struct Seen {
+      bool entered = false;
+      int afterAdd = -1;
+      QString name;
+      QString key;
+      QString desktop;
+      bool desktopButton = false;
+      int afterNo = -1;
+      int afterYes = -1;
+    };
+    auto seen = std::make_shared<Seen>();
+    auto done = onNextBox([this, seen](QWidget *box) {
+      // The forms this opens are modal too; asked again while one is open,
+      // this is not the box it is for.
+      if (seen->entered) {
+        return;
+      }
+      seen->entered = true;
+      auto *table = box->findChild<QTableWidget *>(QStringLiteral("machines"));
+      auto *add = box->findChild<QPushButton *>(QStringLiteral("addMachine"));
+      if (table == nullptr || add == nullptr) {
+        box->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Cancel)->click();
+        return;
+      }
+      onNextBox([](QWidget *form) {
+        auto *id = form->findChild<QLineEdit *>(QStringLiteral("machineId"));
+        if (id == nullptr) {
+          return;
+        }
+        id->setText(QStringLiteral("window-test"));
+        form->findChild<QLineEdit *>(QStringLiteral("machineName"))->setText(QStringLiteral("Window test"));
+        form->findChild<QLineEdit *>(QStringLiteral("machineUrl"))->setText(QStringLiteral("http://127.0.0.1:9"));
+        form->findChild<QLineEdit *>(QStringLiteral("machineKey"))->setText(QStringLiteral("window-key"));
+        // H4: where its window is streamed.
+        if (auto *desktop = form->findChild<QLineEdit *>(QStringLiteral("machineDesktop"))) {
+          desktop->setText(QStringLiteral("http://127.0.0.1:3000"));
+        }
+        form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+      });
+      add->click();
+      seen->afterAdd = table->rowCount();
+      seen->name = table->rowCount() ? table->item(0, 0)->text() : QString();
+      HubNodes::Node node;
+      if (HubNodes::Find(QStringLiteral("window-test"), &node)) {
+        seen->key = node.key;
+        seen->desktop = node.desktop.toString();
+      }
+      table->setCurrentCell(0, 0);
+      if (auto *openDesktop = box->findChild<QPushButton *>(QStringLiteral("openMachineDesktop"))) {
+        seen->desktopButton = openDesktop->isEnabled();
+      }
+      auto *remove = box->findChild<QPushButton *>(QStringLiteral("removeMachine"));
+      answerNextBox(QMessageBox::No);
+      remove->click();
+      seen->afterNo = table->rowCount();
+      answerNextBox(QMessageBox::Yes);
+      remove->click();
+      seen->afterYes = table->rowCount();
+      box->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Cancel)->click();
+    });
+    menuItem->trigger();
+    QTRY_VERIFY(done->seen);
+    QTRY_VERIFY(seen->afterYes >= 0);
+    QCOMPARE(seen->afterAdd, 1);
+    QCOMPARE(seen->name, QStringLiteral("Window test"));
+    QCOMPARE(seen->key, QStringLiteral("window-key"));
+    QCOMPARE(seen->desktop, QStringLiteral("http://127.0.0.1:3000"));
+    QVERIFY(seen->desktopButton);
+    QCOMPARE(seen->afterNo, 1);
+    QCOMPARE(seen->afterYes, 0);
+    QVERIFY(!HubNodes::Find(QStringLiteral("window-test"), nullptr));
   }
 
   // A job's card: Stop asks first; No leaves it running, Yes stops it.

@@ -1,4 +1,12 @@
 #include "preferences_dialog.h"
+#include "api_server.h"
+#include "hub_nodes.h"
+#include <QDialogButtonBox>
+#include <QHeaderView>
+#include <QJsonObject>
+#include <QLineEdit>
+#include <QPointer>
+#include <QTableWidget>
 #include "window_language.h"
 #include "program_settings.h"
 #include <QFileDialog>
@@ -140,6 +148,11 @@ PreferencesDialog::PreferencesDialog(QWidget *parent) : QDialog(parent) {
       }
     });
   }
+
+  // Other machines reached through this one (H3): the web page's Machines
+  // tab, here too, over the same list (HubNodes). Changes are kept at once,
+  // as on the page: a key typed in is not held until OK.
+  addMachinesTab();
 
   // hide elements used for testing only
 
@@ -912,6 +925,220 @@ bool PreferencesDialog::getJobStartScriptRun() const {
 
 bool PreferencesDialog::getJobLastFinishedScriptRun() const {
   return ui.jobLastFinishedScriptRun->isChecked();
+}
+
+// ---- Machines ----------------------------------------------------------------
+
+// Asks for a machine: its id (when new), name, address and key. False when
+// cancelled; refusals of HubNodes are shown and asked again.
+static bool askForMachine(QWidget *parent, const HubNodes::Node *was) {
+  while (true) {
+    QDialog box(parent);
+    box.setWindowTitle(was ? QObject::tr("Change %1").arg(was->name) : QObject::tr("Add a machine"));
+    auto *layout = new QFormLayout(&box);
+    auto *id = new QLineEdit(&box);
+    id->setObjectName(QStringLiteral("machineId"));
+    id->setPlaceholderText(QStringLiteral("saltbox"));
+    auto *name = new QLineEdit(was ? was->name : QString(), &box);
+    name->setObjectName(QStringLiteral("machineName"));
+    auto *url = new QLineEdit(was ? was->url.toString() : QString(), &box);
+    url->setObjectName(QStringLiteral("machineUrl"));
+    url->setPlaceholderText(QStringLiteral("http://saltbox.tailnet.ts.net:19999"));
+    auto *desktop = new QLineEdit(was ? was->desktop.toString() : QString(), &box);
+    desktop->setObjectName(QStringLiteral("machineDesktop"));
+    desktop->setPlaceholderText(QObject::tr("optional: http://saltbox.tailnet.ts.net:3000"));
+    auto *key = new QLineEdit(&box);
+    key->setObjectName(QStringLiteral("machineKey"));
+    key->setEchoMode(QLineEdit::Password);
+    key->setPlaceholderText(was ? QObject::tr("kept unless changed") : QObject::tr("its admin key"));
+    if (!was) {
+      layout->addRow(QObject::tr("Id in the address (/n/<id>/)"), id);
+    }
+    layout->addRow(QObject::tr("Name"), name);
+    layout->addRow(QObject::tr("Address of its web page"), url);
+    layout->addRow(QObject::tr("Address of its desktop"), desktop);
+    layout->addRow(QObject::tr("Key"), key);
+    auto *note = new QLabel(QObject::tr("The key: on that machine's web page, the API tab, Keys for "
+                                        "other programs, one with the level admin. The desktop: "
+                                        "where its window is streamed (selkies), empty for one "
+                                        "without a window."),
+                            &box);
+    note->setWordWrap(true);
+    layout->addRow(note);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &box);
+    layout->addRow(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &box, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &box, &QDialog::reject);
+    if (box.exec() != QDialog::Accepted) {
+      return false;
+    }
+    QString why;
+    bool done;
+    const QString desktopText = desktop->text().trimmed();
+    if (!desktopText.isEmpty() && HubNodes::Address(desktopText, &why).isEmpty()) {
+      QMessageBox::warning(parent, QObject::tr("Machines"),
+                           QObject::tr("The desktop address: %1").arg(why));
+      continue;
+    }
+    if (was) {
+      done = HubNodes::Update(was->id, name->text(), url->text(), key->text(), &why) &&
+             HubNodes::SetDesktop(was->id, desktopText, &why);
+    } else {
+      HubNodes::Node node;
+      node.id = id->text().trimmed();
+      node.name = name->text();
+      node.url = QUrl(url->text().trimmed());
+      node.key = key->text();
+      node.desktop = QUrl(desktopText);
+      done = HubNodes::Add(node, &why);
+    }
+    if (done) {
+      return true;
+    }
+    QMessageBox::warning(parent, QObject::tr("Machines"), why);
+  }
+}
+
+void PreferencesDialog::addMachinesTab() {
+  auto *page = new QWidget(this);
+  auto *layout = new QVBoxLayout(page);
+  auto *about = new QLabel(
+      tr("Other machines running Rclone Browser, opened from this one's web page with its "
+         "sign-in, at /n/<id>/. Each keeps its own transfers, files and history; this one only "
+         "hands its page on. Changes here are kept at once."),
+      page);
+  about->setWordWrap(true);
+  layout->addWidget(about);
+
+  auto *table = new QTableWidget(0, 3, page);
+  table->setObjectName(QStringLiteral("machines"));
+  table->setHorizontalHeaderLabels({tr("Machine"), tr("Address"), tr("Now")});
+  table->horizontalHeader()->setStretchLastSection(true);
+  table->setSelectionBehavior(QAbstractItemView::SelectRows);
+  table->setSelectionMode(QAbstractItemView::SingleSelection);
+  table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  table->verticalHeader()->hide();
+  layout->addWidget(table);
+
+  auto *row = new QHBoxLayout();
+  auto button = [&](const QString &name, const QString &text) {
+    auto *b = new QPushButton(text, page);
+    b->setObjectName(name);
+    row->addWidget(b);
+    return b;
+  };
+  QPushButton *add = button(QStringLiteral("addMachine"), tr("Add…"));
+  QPushButton *change = button(QStringLiteral("changeMachine"), tr("Change…"));
+  QPushButton *remove = button(QStringLiteral("removeMachine"), tr("Remove"));
+  QPushButton *test = button(QStringLiteral("testMachine"), tr("Test"));
+  QPushButton *open = button(QStringLiteral("openMachine"), tr("Open in browser"));
+  QPushButton *openDesktop = button(QStringLiteral("openMachineDesktop"), tr("Open desktop"));
+  row->addStretch();
+  layout->addLayout(row);
+
+  auto chosen = [table]() {
+    const int at = table->currentRow();
+    return at < 0 || !table->item(at, 0) ? QString() : table->item(at, 0)->data(Qt::UserRole).toString();
+  };
+  auto fill = [table]() {
+    const QString was = table->currentRow() < 0 || !table->item(table->currentRow(), 0)
+                            ? QString()
+                            : table->item(table->currentRow(), 0)->data(Qt::UserRole).toString();
+    table->setRowCount(0);
+    for (const HubNodes::Node &node : HubNodes::List()) {
+      const int at = table->rowCount();
+      table->insertRow(at);
+      auto *name = new QTableWidgetItem(node.name);
+      name->setData(Qt::UserRole, node.id);
+      table->setItem(at, 0, name);
+      table->setItem(at, 1, new QTableWidgetItem(node.url.toString()));
+      table->setItem(at, 2, new QTableWidgetItem(QString()));
+      if (node.id == was) {
+        table->setCurrentCell(at, 0);
+      }
+    }
+    table->resizeColumnsToContents();
+  };
+  auto enable = [=]() {
+    const bool one = !chosen().isEmpty();
+    change->setEnabled(one);
+    remove->setEnabled(one);
+    test->setEnabled(one);
+    open->setEnabled(one && ApiServer::instance().isListening());
+    // Straight to its address: this window is on the hub itself, which
+    // reaches the machine directly, so it needs no pass from its own door.
+    HubNodes::Node node;
+    openDesktop->setEnabled(one && HubNodes::Find(chosen(), &node) && !node.desktop.isEmpty());
+    open->setToolTip(ApiServer::instance().isListening()
+                         ? QString()
+                         : tr("This machine's web page is off (Preferences → Web page)."));
+  };
+  fill();
+  enable();
+  connect(table, &QTableWidget::itemSelectionChanged, this, enable);
+
+  connect(add, &QPushButton::clicked, this, [=]() {
+    if (askForMachine(this, nullptr)) {
+      fill();
+      enable();
+    }
+  });
+  connect(change, &QPushButton::clicked, this, [=]() {
+    HubNodes::Node node;
+    if (HubNodes::Find(chosen(), &node) && askForMachine(this, &node)) {
+      fill();
+      enable();
+    }
+  });
+  connect(remove, &QPushButton::clicked, this, [=]() {
+    HubNodes::Node node;
+    if (!HubNodes::Find(chosen(), &node)) {
+      return;
+    }
+    if (QMessageBox::question(this, tr("Machines"),
+                              tr("Stop reaching \"%1\" from here?\n\nIts address and key are "
+                                 "forgotten here. Nothing on that machine changes.")
+                                  .arg(node.name)) != QMessageBox::Yes) {
+      return;
+    }
+    HubNodes::Remove(node.id);
+    fill();
+    enable();
+  });
+  connect(test, &QPushButton::clicked, this, [=]() {
+    const QString id = chosen();
+    const int at = table->currentRow();
+    table->item(at, 2)->setText(tr("asking…"));
+    QPointer<QTableWidget> held(table);
+    HubNodes::Test(id, table, [held, id](int, const QString &why, const QJsonObject &system) {
+      if (!held) {
+        return;
+      }
+      for (int r = 0; r < held->rowCount(); ++r) {
+        if (held->item(r, 0)->data(Qt::UserRole).toString() == id) {
+          held->item(r, 2)->setText(
+              why.isEmpty() ? QObject::tr("online · rclone %1 · %2 running")
+                                  .arg(system.value(QStringLiteral("rcloneVersion")).toString())
+                                  .arg(system.value(QStringLiteral("runningJobs")).toInt())
+                            : QObject::tr("offline · %1").arg(why));
+        }
+      }
+    });
+  });
+  connect(open, &QPushButton::clicked, this, [=]() {
+    QDesktopServices::openUrl(QUrl(QStringLiteral("http://127.0.0.1:%1/n/%2/")
+                                       .arg(ApiServer::instance().port())
+                                       .arg(chosen())));
+  });
+
+  connect(openDesktop, &QPushButton::clicked, this, [=]() {
+    HubNodes::Node node;
+    if (HubNodes::Find(chosen(), &node) && !node.desktop.isEmpty()) {
+      QDesktopServices::openUrl(node.desktop);
+    }
+  });
+
+  ui.tabWidget->addTab(page, tr("Machines"));
 }
 
 void PreferencesDialog::showDetectedRepo() {

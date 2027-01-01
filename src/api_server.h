@@ -77,6 +77,14 @@ public:
   static qint64 streamIdleLimitMs();
   static void setStreamIdleLimitMs(qint64 ms);
 
+  // A picture of this machine's window, for a hub's front page: JPEG bytes,
+  // or empty when there is no window. Set by the window (the core has none),
+  // left unset by the daemon, which then answers 404. GET /api/v1/screen.
+  using ScreenGrab = std::function<QByteArray()>;
+  static void setScreenGrab(ScreenGrab grab);
+  // The picture now, as the route gives it; empty with no window.
+  static QByteArray grabScreen();
+
   // Who the request being answered came from. One request is answered at a
   // time, on this thread, so this is the one being answered.
   QString mCallerName;
@@ -193,6 +201,20 @@ private:
   // Passes a request for a stream on to the rclone that is serving it, and
   // what rclone says back to whoever asked. See RemoteOps::Stream().
   void relayStream(QTcpSocket *client, const HttpRequest &request);
+
+  // Hands a request under /n/<id>/ on to that machine (hub_nodes.h), with
+  // its key in place of whatever secret the browser sent, and the answer
+  // back as it comes: the page, its API, its event stream and files sent
+  // through it, none of it held here whole. Only this hub's own signed-in
+  // administrators get past the door for the API; the page itself and
+  // stream addresses go through unasked, as they do on that machine.
+  // `firstBytes` is whatever of the body came with the head.
+  void relayToNode(QTcpSocket *client, const HttpRequest &head,
+                   const QByteArray &firstBytes);
+
+  // Whether a machine answers with the key it was given: its /system,
+  // asked from here. Answered when it has answered, or not in five seconds.
+  void testNode(QTcpSocket *socket, const QString &id);
 
   // A file sent from the browser's machine, taken as it arrives and set
   // down on disk rather than held in memory -- a film does not fit in a
